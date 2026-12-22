@@ -19,6 +19,7 @@ permissions:
 jobs:
   build-and-release:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
@@ -30,8 +31,58 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure pre-installed Android SDK & accept licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_DIR" ]; then
+            echo "::error::Android SDK directory not found at $SDK_DIR"
+            exit 1
+          fi
+
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
+
+          SDKMANAGER=""
+          if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          else
+            LATEST_TOOLS="$(ls -d "$SDK_DIR"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [ -n "$LATEST_TOOLS" ] && [ -x "$LATEST_TOOLS" ]; then
+              SDKMANAGER="$LATEST_TOOLS"
+            fi
+          fi
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::warning::sdkmanager not found under $SDK_DIR/cmdline-tools; relying on existing SDK licenses."
+            exit 0
+          fi
+
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "Using sdkmanager: $SDKMANAGER"
+
+          # Accept licenses non-interactively without failing on SIGPIPE (141) or hanging
+          set +o pipefail
+          set +e
+          timeout 120s bash -c "yes | \"$SDKMANAGER\" --licenses > /dev/null 2>&1"
+          LIC_STATUS=$?
+          set -e
+          set -o pipefail
+
+          if [ "$LIC_STATUS" -eq 124 ]; then
+            echo "::warning::sdkmanager --licenses timed out after 120s; continuing with existing licenses."
+          else
+            echo "Android SDK licenses accepted (status=$LIC_STATUS)."
+          fi
+
+          if [ ! -d "$SDK_DIR/platforms/android-37" ]; then
+            echo "Checking Android SDK platform 37 availability..."
+            set +e
+            timeout 300s "$SDKMANAGER" "platforms;android-37" || echo "::warning::platforms;android-37 not installed via sdkmanager; Gradle will attempt resolution if needed."
+            set -e
+          fi
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4

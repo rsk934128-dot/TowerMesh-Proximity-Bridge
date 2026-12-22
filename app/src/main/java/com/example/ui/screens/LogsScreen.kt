@@ -54,6 +54,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.core.CellTowerLookup
+import com.example.core.SignalQuality
 import com.example.data.CellTowerLogEntity
 import com.example.data.SyncStatus
 import com.example.ui.UiStrings
@@ -94,12 +96,14 @@ fun LogsScreen(
                     LogFilter.SANDBOX -> log.isSandbox
                 }
                 val q = query.trim()
+                val resolvedCarrier = CellTowerLookup.displayOperator(log.mcc, log.mnc, log.operatorName)
                 val matchesQuery = q.isEmpty() ||
                     log.cellId.contains(q, ignoreCase = true) ||
                     log.mcc.contains(q, ignoreCase = true) ||
                     log.mnc.contains(q, ignoreCase = true) ||
                     log.lacOrTac.contains(q, ignoreCase = true) ||
                     log.operatorName.contains(q, ignoreCase = true) ||
+                    resolvedCarrier.contains(q, ignoreCase = true) ||
                     log.radioType.contains(q, ignoreCase = true)
                 matchesFilter && matchesQuery
             }
@@ -275,16 +279,26 @@ fun LogsScreen(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    val carrierLabel = CellTowerLookup.displayOperator(log.mcc, log.mnc, log.operatorName)
+                    val quality = CellTowerLookup.classifySignal(log.radioType, log.dbm)
+                    val qualityLabel = when (quality) {
+                        SignalQuality.EXCELLENT -> strings.signalExcellent
+                        SignalQuality.GOOD -> strings.signalGood
+                        SignalQuality.FAIR -> strings.signalFair
+                        SignalQuality.WEAK -> strings.signalWeak
+                    }
                     DetailLine("Tower Key", log.towerKey)
                     DetailLine("Cell ID", log.cellId)
                     DetailLine("MCC / MNC", "${log.mcc} / ${log.mnc}")
+                    DetailLine("Carrier", carrierLabel)
                     DetailLine("LAC / TAC", log.lacOrTac)
                     DetailLine("PCI / BSIC", log.pci)
                     DetailLine("Radio", log.radioType)
-                    DetailLine("Signal", "${log.dbm} dBm (Level ${log.signalLevel}/4)")
-                    DetailLine("Operator", log.operatorName)
+                    DetailLine("Signal", "${log.dbm} dBm ($qualityLabel • Level ${log.signalLevel}/4)")
+                    DetailLine("SIM / Raw", log.operatorName)
                     DetailLine("Device Sig", log.deviceSignature)
-                    DetailLine("Timestamp", formatDateTime(log.timestamp))
+                    DetailLine("Captured", CellTowerLookup.formatReadableTimestamp(log.timestamp))
+                    DetailLine("Epoch (ms)", log.timestamp.toString())
                     DetailLine("Sync Status", log.syncStatus)
                 }
 
@@ -308,14 +322,20 @@ fun LogsScreen(
                     }
                     Button(
                         onClick = {
+                            val resolved = CellTowerLookup.resolveCarrier(log.mcc, log.mnc) ?: log.operatorName
+                            val quality = CellTowerLookup.classifySignal(log.radioType, log.dbm).name
+                            val readableTime = CellTowerLookup.formatReadableTimestamp(log.timestamp)
                             val snippet = """
                                 {
                                   "towerKey": "${log.towerKey}",
+                                  "carrierName": "$resolved",
                                   "radioType": "${log.radioType}",
                                   "dbm": ${log.dbm},
+                                  "signalQuality": "$quality",
                                   "operator": "${log.operatorName}",
                                   "deviceSignature": "${log.deviceSignature}",
                                   "timestamp": ${log.timestamp},
+                                  "formattedTime": "$readableTime",
                                   "isSandbox": ${log.isSandbox}
                                 }
                             """.trimIndent()
@@ -352,6 +372,20 @@ private fun TowerLogRow(
         SyncStatus.SYNCED -> Icons.Rounded.CheckCircle
         SyncStatus.FAILED -> Icons.Rounded.ErrorOutline
         else -> Icons.Rounded.Schedule
+    }
+    val resolvedCarrier = CellTowerLookup.displayOperator(log.mcc, log.mnc, log.operatorName)
+    val signalQuality = CellTowerLookup.classifySignal(log.radioType, log.dbm)
+    val qualityText = when (signalQuality) {
+        SignalQuality.EXCELLENT -> strings.signalExcellent
+        SignalQuality.GOOD -> strings.signalGood
+        SignalQuality.FAIR -> strings.signalFair
+        SignalQuality.WEAK -> strings.signalWeak
+    }
+    val qualityColor = when (signalQuality) {
+        SignalQuality.EXCELLENT -> SignalEmerald
+        SignalQuality.GOOD -> TelemetryCyan
+        SignalQuality.FAIR -> QueueAmber
+        SignalQuality.WEAK -> AlertCoral
     }
 
     Surface(
@@ -398,18 +432,23 @@ private fun TowerLogRow(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "${log.operatorName}  •  ${formatDateTime(log.timestamp)}",
+                    text = "$resolvedCarrier  •  ${formatDateTime(log.timestamp)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             Column(horizontalAlignment = Alignment.End) {
-                SignalBars(level = log.signalLevel, activeColor = statusColor)
+                SignalBars(level = log.signalLevel, activeColor = qualityColor)
                 Text(
                     text = "${log.dbm} dBm",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp)
+                )
+                Text(
+                    text = qualityText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = qualityColor
                 )
             }
             IconButton(

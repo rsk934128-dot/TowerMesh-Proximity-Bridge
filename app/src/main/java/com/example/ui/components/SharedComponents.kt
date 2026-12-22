@@ -171,7 +171,7 @@ fun formatTimeShort(timestamp: Long): String {
 }
 
 fun formatDateTime(timestamp: Long): String {
-    val fmt = SimpleDateFormat("dd MMM, HH:mm:ss", Locale.getDefault())
+    val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.getDefault())
     return fmt.format(Date(timestamp))
 }
 

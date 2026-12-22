@@ -179,7 +179,11 @@ data class UiStrings(
     val gnssStopBtn: String,
     val gnssEnableGpsBtn: String,
     val gnssShareCoords: String,
-    val gnssOfflineNote: String
+    val gnssOfflineNote: String,
+    val signalExcellent: String,
+    val signalGood: String,
+    val signalFair: String,
+    val signalWeak: String
 )
 
 private val BanglaStrings = UiStrings(
@@ -359,7 +363,11 @@ private val BanglaStrings = UiStrings(
     gnssStopBtn = "বন্ধ করুন",
     gnssEnableGpsBtn = "GPS চালু",
     gnssShareCoords = "শেয়ার",
-    gnssOfflineNote = "GPS/GNSS স্যাটেলাইট ইন্টারনেট ও সিম ছাড়াই সরাসরি কাজ করে — দ্রুত লকের জন্য খোলা আকাশের নিচে পরীক্ষা করুন।"
+    gnssOfflineNote = "GPS/GNSS স্যাটেলাইট ইন্টারনেট ও সিম ছাড়াই সরাসরি কাজ করে — দ্রুত লকের জন্য খোলা আকাশের নিচে পরীক্ষা করুন।",
+    signalExcellent = "চমৎকার",
+    signalGood = "ভালো",
+    signalFair = "মাঝারি",
+    signalWeak = "দুর্বল"
 )
 
 private val EnglishStrings = UiStrings(
@@ -539,7 +547,11 @@ private val EnglishStrings = UiStrings(
     gnssStopBtn = "Stop Check",
     gnssEnableGpsBtn = "Enable GPS",
     gnssShareCoords = "Share",
-    gnssOfflineNote = "GPS/GNSS satellites work offline with zero SIM and zero internet — test outdoors with a clear sky view for fastest lock."
+    gnssOfflineNote = "GPS/GNSS satellites work offline with zero SIM and zero internet — test outdoors with a clear sky view for fastest lock.",
+    signalExcellent = "EXCELLENT",
+    signalGood = "GOOD",
+    signalFair = "FAIR",
+    signalWeak = "WEAK"
 )
 
 fun stringsFor(language: AppLanguage): UiStrings =

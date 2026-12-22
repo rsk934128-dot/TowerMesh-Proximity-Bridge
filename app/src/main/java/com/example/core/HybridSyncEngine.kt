@@ -61,8 +61,11 @@ class HybridSyncEngine {
                     put("signalLevel", t.signalLevel)
                     put("isRegistered", t.isRegistered)
                     put("operatorName", t.operatorName)
+                    put("carrierName", CellTowerLookup.resolveCarrier(t.mcc, t.mnc) ?: t.operatorName)
+                    put("signalQuality", CellTowerLookup.classifySignal(t.radioType, t.dbm).name)
                     put("matchedPeerCount", t.matchedPeerCount)
                     put("timestamp", t.timestamp)
+                    put("formattedTime", CellTowerLookup.formatReadableTimestamp(t.timestamp))
                     put("isSandbox", t.isSandbox)
                 }
             )

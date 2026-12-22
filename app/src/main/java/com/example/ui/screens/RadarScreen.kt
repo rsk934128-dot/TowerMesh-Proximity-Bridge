@@ -68,13 +68,17 @@ import com.example.data.RadarSettings
 import com.example.ui.UiStrings
 import com.example.ui.components.MetricStatCard
 import com.example.ui.components.RadarCanvas
+import com.example.core.CellTowerLookup
 import com.example.core.GnssSnapshot
+import com.example.core.SignalQuality
 import com.example.core.SignalType
 import com.example.ui.components.GnssSatelliteCard
 import com.example.ui.components.SignalBars
 import com.example.ui.components.SignalControlCard
+import com.example.ui.components.formatDateTime
 import com.example.ui.components.StatusPill
 import com.example.ui.components.formatTimeShort
+import com.example.ui.theme.AlertCoral
 import com.example.ui.theme.JetBrainsMonoFont
 import com.example.ui.theme.QueueAmber
 import com.example.ui.theme.SignalEmerald
@@ -576,6 +580,20 @@ private fun LiveTowerCard(tower: CellTowerLogEntity, strings: UiStrings) {
         tower.isRegistered -> SignalEmerald
         else -> TelemetryCyan
     }
+    val resolvedCarrier = CellTowerLookup.displayOperator(tower.mcc, tower.mnc, tower.operatorName)
+    val signalQuality = CellTowerLookup.classifySignal(tower.radioType, tower.dbm)
+    val qualityLabel = when (signalQuality) {
+        SignalQuality.EXCELLENT -> strings.signalExcellent
+        SignalQuality.GOOD -> strings.signalGood
+        SignalQuality.FAIR -> strings.signalFair
+        SignalQuality.WEAK -> strings.signalWeak
+    }
+    val qualityColor = when (signalQuality) {
+        SignalQuality.EXCELLENT -> SignalEmerald
+        SignalQuality.GOOD -> TelemetryCyan
+        SignalQuality.FAIR -> QueueAmber
+        SignalQuality.WEAK -> AlertCoral
+    }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -628,7 +646,12 @@ private fun LiveTowerCard(tower: CellTowerLogEntity, strings: UiStrings) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Bottom
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     Text(
                         text = "CELL ID  ${tower.cellId}",
                         style = MaterialTheme.typography.titleMedium.copy(
@@ -638,19 +661,26 @@ private fun LiveTowerCard(tower: CellTowerLogEntity, strings: UiStrings) {
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = tower.operatorName,
+                        text = "$resolvedCarrier  •  ${formatDateTime(tower.timestamp)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Text(
-                    text = "${tower.dbm} dBm",
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontFamily = JetBrainsMonoFont,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = accent
-                )
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "${tower.dbm} dBm",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontFamily = JetBrainsMonoFont,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = qualityColor
+                    )
+                    StatusPill(
+                        text = qualityLabel,
+                        accentColor = qualityColor,
+                        leadingDot = false
+                    )
+                }
             }
 
             Row(

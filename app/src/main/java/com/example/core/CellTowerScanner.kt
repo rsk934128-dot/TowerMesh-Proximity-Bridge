@@ -308,7 +308,7 @@ class CellTowerScanner(private val context: Context) {
                     dbm = dbm,
                     signalLevel = ss.level.coerceIn(0, 4),
                     isRegistered = info.isRegistered,
-                    operatorName = operatorFallback,
+                    operatorName = CellTowerLookup.displayOperator(mcc, mnc, operatorFallback),
                     deviceSignature = deviceSignature,
                     timestamp = timestamp
                 )
@@ -317,12 +317,14 @@ class CellTowerScanner(private val context: Context) {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && info is CellInfoNr -> {
                 val id = info.cellIdentity as? CellIdentityNr ?: return null
                 val ss = info.cellSignalStrength
+                val mcc = id.mccString ?: "—"
+                val mnc = id.mncString ?: "—"
                 val nci = id.nci.takeIf { it != Long.MAX_VALUE && it >= 0L }?.toString() ?: return null
                 val tac = id.tac.takeIf { it != Int.MAX_VALUE && it >= 0 }?.toString() ?: "—"
                 val pci = id.pci.takeIf { it != Int.MAX_VALUE && it >= 0 }?.toString() ?: "—"
                 CellTowerLogEntity(
-                    mcc = id.mccString ?: "—",
-                    mnc = id.mncString ?: "—",
+                    mcc = mcc,
+                    mnc = mnc,
                     lacOrTac = tac,
                     cellId = nci,
                     pci = pci,
@@ -330,7 +332,7 @@ class CellTowerScanner(private val context: Context) {
                     dbm = ss.dbm.coerceIn(-140, -30),
                     signalLevel = ss.level.coerceIn(0, 4),
                     isRegistered = info.isRegistered,
-                    operatorName = operatorFallback,
+                    operatorName = CellTowerLookup.displayOperator(mcc, mnc, operatorFallback),
                     deviceSignature = deviceSignature,
                     timestamp = timestamp
                 )
@@ -339,11 +341,13 @@ class CellTowerScanner(private val context: Context) {
             info is CellInfoGsm -> {
                 val id: CellIdentityGsm = info.cellIdentity
                 val ss = info.cellSignalStrength
+                val mcc = id.mccStringCompat()
+                val mnc = id.mncStringCompat()
                 val cid = id.cid.takeIf { it != Int.MAX_VALUE && it >= 0 }?.toString() ?: return null
                 val lac = id.lac.takeIf { it != Int.MAX_VALUE && it >= 0 }?.toString() ?: "—"
                 CellTowerLogEntity(
-                    mcc = id.mccStringCompat(),
-                    mnc = id.mncStringCompat(),
+                    mcc = mcc,
+                    mnc = mnc,
                     lacOrTac = lac,
                     cellId = cid,
                     pci = id.bsic.takeIf { it != Int.MAX_VALUE && it >= 0 }?.toString() ?: "—",
@@ -351,7 +355,7 @@ class CellTowerScanner(private val context: Context) {
                     dbm = ss.dbm.coerceIn(-120, -40),
                     signalLevel = ss.level.coerceIn(0, 4),
                     isRegistered = info.isRegistered,
-                    operatorName = operatorFallback,
+                    operatorName = CellTowerLookup.displayOperator(mcc, mnc, operatorFallback),
                     deviceSignature = deviceSignature,
                     timestamp = timestamp
                 )
@@ -360,11 +364,13 @@ class CellTowerScanner(private val context: Context) {
             info is CellInfoWcdma -> {
                 val id: CellIdentityWcdma = info.cellIdentity
                 val ss = info.cellSignalStrength
+                val mcc = id.mccStringCompat()
+                val mnc = id.mncStringCompat()
                 val cid = id.cid.takeIf { it != Int.MAX_VALUE && it >= 0 }?.toString() ?: return null
                 val lac = id.lac.takeIf { it != Int.MAX_VALUE && it >= 0 }?.toString() ?: "—"
                 CellTowerLogEntity(
-                    mcc = id.mccStringCompat(),
-                    mnc = id.mncStringCompat(),
+                    mcc = mcc,
+                    mnc = mnc,
                     lacOrTac = lac,
                     cellId = cid,
                     pci = id.psc.takeIf { it != Int.MAX_VALUE && it >= 0 }?.toString() ?: "—",
@@ -372,7 +378,7 @@ class CellTowerScanner(private val context: Context) {
                     dbm = ss.dbm.coerceIn(-125, -40),
                     signalLevel = ss.level.coerceIn(0, 4),
                     isRegistered = info.isRegistered,
-                    operatorName = operatorFallback,
+                    operatorName = CellTowerLookup.displayOperator(mcc, mnc, operatorFallback),
                     deviceSignature = deviceSignature,
                     timestamp = timestamp
                 )

@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">CellMesh</string>
+    <string name="notif_channel_name">CellMesh Radar Service</string>
+    <string name="notif_channel_desc">Persistent status for background cell tower proximity monitoring and offline sync queue.</string>
+    <string name="notif_action_stop">Stop</string>
+    <string name="ble_notif_channel_name">CellMesh BLE P2P Service</string>
+    <string name="ble_notif_channel_desc">Persistent status for background Bluetooth LE peer discovery, advertising, and offline P2P signaling.</string>
+</resources>

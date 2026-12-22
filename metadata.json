@@ -1,0 +1,6 @@
+{
+  "name": "CellMesh",
+  "description": "Cell tower proximity radar, Bluetooth mesh peer discovery, and hybrid offline Store-and-Forward sync telemetry app.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -117,16 +117,17 @@ jobs:
         run: |
           if [ -n "${{ inputs.release_tag }}" ]; then
             TAG="${{ inputs.release_tag }}"
-            SHOULD_RELEASE="true"
+            RELEASE_NAME="CellMesh ${TAG}"
           elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             TAG="${{ github.ref_name }}"
-            SHOULD_RELEASE="true"
+            RELEASE_NAME="CellMesh ${TAG}"
           else
             TAG="build-${{ github.run_number }}"
-            SHOULD_RELEASE="false"
+            RELEASE_NAME="CellMesh Build #${{ github.run_number }}"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "release_name=${RELEASE_NAME}" >> "$GITHUB_OUTPUT"
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
 
       - name: Decode release keystore (if configured)
         id: signing
@@ -174,8 +175,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: "CellMesh ${{ steps.meta.outputs.tag }}"
+          name: ${{ steps.meta.outputs.release_name }}
           generate_release_notes: true
+          make_latest: "true"
           files: dist/*.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

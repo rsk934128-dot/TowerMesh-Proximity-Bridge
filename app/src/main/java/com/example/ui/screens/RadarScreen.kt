@@ -68,7 +68,9 @@ import com.example.data.RadarSettings
 import com.example.ui.UiStrings
 import com.example.ui.components.MetricStatCard
 import com.example.ui.components.RadarCanvas
+import com.example.core.GnssSnapshot
 import com.example.core.SignalType
+import com.example.ui.components.GnssSatelliteCard
 import com.example.ui.components.SignalBars
 import com.example.ui.components.SignalControlCard
 import com.example.ui.components.StatusPill
@@ -92,9 +94,11 @@ fun RadarScreen(
     isLanListening: Boolean,
     lanInfo: LanNetworkInfo,
     relayedCount: Int,
+    gnssSnapshot: GnssSnapshot,
     lastSignalStatus: String?,
     onScanNow: () -> Unit,
     onToggleService: () -> Unit,
+    onToggleGnss: () -> Unit,
     onRequestPermissions: () -> Unit,
     onToggleSandbox: (Boolean) -> Unit,
     onToggleLanguage: () -> Unit,
@@ -418,6 +422,16 @@ fun RadarScreen(
                 onTestRing = onTestRing,
                 lanInfo = lanInfo,
                 relayedCount = relayedCount
+            )
+        }
+
+        // Offline GPS Location & GNSS Satellite Checker
+        item {
+            GnssSatelliteCard(
+                strings = strings,
+                snapshot = gnssSnapshot,
+                onToggleGnss = onToggleGnss,
+                onRequestPermissions = onRequestPermissions
             )
         }
 

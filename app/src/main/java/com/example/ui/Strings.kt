@@ -164,7 +164,22 @@ data class UiStrings(
     val emergencyHardwareNote: String,
     val multiDeviceRosterTitle: String,
     val multiDeviceRosterEmpty: String,
-    val multiDeviceScanBtn: String
+    val multiDeviceScanBtn: String,
+    val gnssTitle: String,
+    val gnssFixLocked: String,
+    val gnssSearching: String,
+    val gnssGpsOff: String,
+    val gnssPermRequired: String,
+    val gnssStandby: String,
+    val gnssVisibleLabel: String,
+    val gnssUsedInFixLabel: String,
+    val gnssAvgSignalLabel: String,
+    val gnssAccuracyLabel: String,
+    val gnssStartBtn: String,
+    val gnssStopBtn: String,
+    val gnssEnableGpsBtn: String,
+    val gnssShareCoords: String,
+    val gnssOfflineNote: String
 )
 
 private val BanglaStrings = UiStrings(
@@ -329,7 +344,22 @@ private val BanglaStrings = UiStrings(
     emergencyHardwareNote = "অ্যান্ড্রয়েড ও টেলিকম নিরাপত্তায় কোনো অ্যাপ OS-এর সিস্টেম ইমারজেন্সি কল (999/911) চ্যানেলে কাস্টম ডেটা বা অ্যাপ-টু-অ্যাপ সিগন্যাল পাঠাতে পারে না। তাই এখানে আসল Emergency ServiceState পড়া হয় এবং Hotspot/LAN ও BLE দিয়ে একাধিক CellMesh ডিভাইস সনাক্ত ও SOS ব্রডকাস্ট করা হয়।",
     multiDeviceRosterTitle = "সনাক্তকৃত নেট-অফ ডিভাইসসমূহ",
     multiDeviceRosterEmpty = "এখনও একাধিক ডিভাইস পাওয়া যায়নি। অন্য ফোনে CellMesh খুলে একই Hotspot/Wi-Fi বা Bluetooth চালু রাখুন।",
-    multiDeviceScanBtn = "মাল্টি-ডিভাইস স্ক্যান"
+    multiDeviceScanBtn = "মাল্টি-ডিভাইস স্ক্যান",
+    gnssTitle = "জিপিএস ও স্যাটেলাইট চেকার",
+    gnssFixLocked = "FIX LOCKED",
+    gnssSearching = "খুঁজছে...",
+    gnssGpsOff = "GPS বন্ধ",
+    gnssPermRequired = "অনুমতি প্রয়োজন",
+    gnssStandby = "স্ট্যান্ডবাই",
+    gnssVisibleLabel = "দৃশ্যমান স্যাটেলাইট",
+    gnssUsedInFixLabel = "ফিক্সে ব্যবহৃত",
+    gnssAvgSignalLabel = "গড় সিগন্যাল",
+    gnssAccuracyLabel = "সঠিকতা",
+    gnssStartBtn = "স্যাটেলাইট চেক শুরু",
+    gnssStopBtn = "বন্ধ করুন",
+    gnssEnableGpsBtn = "GPS চালু",
+    gnssShareCoords = "শেয়ার",
+    gnssOfflineNote = "GPS/GNSS স্যাটেলাইট ইন্টারনেট ও সিম ছাড়াই সরাসরি কাজ করে — দ্রুত লকের জন্য খোলা আকাশের নিচে পরীক্ষা করুন।"
 )
 
 private val EnglishStrings = UiStrings(
@@ -494,7 +524,22 @@ private val EnglishStrings = UiStrings(
     emergencyHardwareNote = "Android does not allow apps to inject custom packets into OS emergency calls (999/911). CellMesh reads real TelephonyManager ServiceState for awareness and detects multiple offline devices over Hotspot/LAN and BLE radios.",
     multiDeviceRosterTitle = "Detected Net-Off Devices",
     multiDeviceRosterEmpty = "No multiple peers detected yet. Open CellMesh on another phone with the same Hotspot/Wi-Fi or Bluetooth enabled.",
-    multiDeviceScanBtn = "Scan Devices"
+    multiDeviceScanBtn = "Scan Devices",
+    gnssTitle = "GPS & Satellite Checker",
+    gnssFixLocked = "FIX LOCKED",
+    gnssSearching = "SEARCHING",
+    gnssGpsOff = "GPS OFF",
+    gnssPermRequired = "PERM NEEDED",
+    gnssStandby = "STANDBY",
+    gnssVisibleLabel = "Visible Sats",
+    gnssUsedInFixLabel = "Used in Fix",
+    gnssAvgSignalLabel = "Avg Signal",
+    gnssAccuracyLabel = "Accuracy",
+    gnssStartBtn = "Check Satellites",
+    gnssStopBtn = "Stop Check",
+    gnssEnableGpsBtn = "Enable GPS",
+    gnssShareCoords = "Share",
+    gnssOfflineNote = "GPS/GNSS satellites work offline with zero SIM and zero internet — test outdoors with a clear sky view for fastest lock."
 )
 
 fun stringsFor(language: AppLanguage): UiStrings =

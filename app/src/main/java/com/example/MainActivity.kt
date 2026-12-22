@@ -106,6 +106,7 @@ fun CellMeshApp(vm: CellMeshViewModel = viewModel()) {
     val lanInfo by vm.lanInfo.collectAsStateWithLifecycle()
     val relayedCount by vm.relayedCount.collectAsStateWithLifecycle()
     val emergencyServiceState by vm.emergencyServiceState.collectAsStateWithLifecycle()
+    val gnssSnapshot by vm.gnssSnapshot.collectAsStateWithLifecycle()
     val lanPeers by vm.lanPeers.collectAsStateWithLifecycle()
     val deviceRadioStatus by vm.deviceRadioStatus.collectAsStateWithLifecycle()
     val lastSignalStatus by vm.lastSignalStatus.collectAsStateWithLifecycle()
@@ -240,9 +241,11 @@ fun CellMeshApp(vm: CellMeshViewModel = viewModel()) {
                                 isLanListening = isLanListening,
                                 lanInfo = lanInfo,
                                 relayedCount = relayedCount,
+                                gnssSnapshot = gnssSnapshot,
                                 lastSignalStatus = lastSignalStatus,
                                 onScanNow = { vm.performCellScan(logToDb = true) },
                                 onToggleService = { vm.toggleForegroundService() },
+                                onToggleGnss = { vm.toggleGnssMonitor() },
                                 onRequestPermissions = { permissionLauncher.launch(requiredPermissions) },
                                 onToggleSandbox = { vm.setSandboxMode(it) },
                                 onToggleLanguage = {

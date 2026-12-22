@@ -12,6 +12,8 @@ import com.example.core.CellTowerScanner
 import com.example.core.DeviceRadioMonitor
 import com.example.core.DeviceRadioStatus
 import com.example.core.EmergencyServiceState
+import com.example.core.GnssSatelliteMonitor
+import com.example.core.GnssSnapshot
 import com.example.core.HybridSyncEngine
 import com.example.core.IncomingSignalAlert
 import com.example.core.LanNetworkInfo
@@ -75,6 +77,7 @@ class CellMeshViewModel(application: Application) : AndroidViewModel(application
     private val networkMonitor = NetworkMonitor(context)
     private val syncEngine = HybridSyncEngine()
     private val signalAlertManager = SignalAlertManager.getInstance(context)
+    private val gnssMonitor = GnssSatelliteMonitor(context)
 
     private val lanTransport = LocalLanSignalTransport(
         onPeerBeacon = { beacon -> handleLanPeerDiscovered(beacon) },
@@ -125,6 +128,7 @@ class CellMeshViewModel(application: Application) : AndroidViewModel(application
 
     private val _emergencyServiceState = MutableStateFlow(cellScanner.readEmergencyServiceState())
     val emergencyServiceState: StateFlow<EmergencyServiceState> = _emergencyServiceState.asStateFlow()
+    val gnssSnapshot: StateFlow<GnssSnapshot> = gnssMonitor.snapshot
 
     private val _relayedCount = MutableStateFlow(0)
     val relayedCount: StateFlow<Int> = _relayedCount.asStateFlow()
@@ -199,6 +203,7 @@ class CellMeshViewModel(application: Application) : AndroidViewModel(application
         val hasLoc = cellScanner.hasLocationPermission()
         val hasBle = bleManager.hasBlePermissions()
         bleManager.refreshState()
+        gnssMonitor.refreshPermissionState()
         _radarState.update {
             it.copy(
                 hasLocationPermission = hasLoc,
@@ -206,6 +211,14 @@ class CellMeshViewModel(application: Application) : AndroidViewModel(application
             )
         }
         performCellScan(logToDb = logToDb)
+    }
+
+    fun toggleGnssMonitor() {
+        if (gnssMonitor.snapshot.value.isListening) {
+            gnssMonitor.stop()
+        } else {
+            gnssMonitor.start()
+        }
     }
 
     fun performCellScan(logToDb: Boolean = true) {
@@ -907,9 +920,11 @@ class CellMeshViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun onCleared() {
+        peerHeartbeatJob?.cancel()
         networkMonitor.stop()
         lanTransport.stopListening()
         bleManager.stopAlertBroadcast()
+        gnssMonitor.stop()
         signalAlertManager.silenceAlert()
         super.onCleared()
     }

@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CellTower
@@ -549,7 +549,10 @@ fun RadarScreen(
                 }
             }
         } else {
-            items(radarState.liveTowers, key = { "${it.towerKey}-${it.isRegistered}-${it.isSandbox}" }) { tower ->
+            itemsIndexed(
+                items = radarState.liveTowers,
+                key = { index, tower -> "$index-${tower.towerKey}-${tower.pci}-${tower.isRegistered}-${tower.isSandbox}" }
+            ) { _, tower ->
                 LiveTowerCard(tower = tower, strings = strings)
             }
         }

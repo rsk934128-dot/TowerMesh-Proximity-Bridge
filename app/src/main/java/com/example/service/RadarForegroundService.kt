@@ -227,9 +227,16 @@ class RadarForegroundService : Service() {
             } else {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             }
-            startForeground(NOTIF_ID, notification, type)
+            val started = runCatching {
+                startForeground(NOTIF_ID, notification, type)
+            }.isSuccess || runCatching {
+                startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            }.isSuccess
+            if (!started) {
+                stopSelf()
+            }
         } else {
-            startForeground(NOTIF_ID, notification)
+            runCatching { startForeground(NOTIF_ID, notification) }.onFailure { stopSelf() }
         }
     }
 

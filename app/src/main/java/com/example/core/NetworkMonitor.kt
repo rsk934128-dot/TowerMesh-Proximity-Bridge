@@ -25,7 +25,7 @@ data class NetworkStatus(
 
 class NetworkMonitor(context: Context) {
     private val connectivityManager =
-        context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
     private val _status = MutableStateFlow(readCurrentStatus())
     val status: StateFlow<NetworkStatus> = _status.asStateFlow()
@@ -48,11 +48,12 @@ class NetworkMonitor(context: Context) {
 
     fun start() {
         if (registered) return
+        val cm = connectivityManager ?: return
         try {
             val request = NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .build()
-            connectivityManager.registerNetworkCallback(request, callback)
+            cm.registerNetworkCallback(request, callback)
             registered = true
             _status.value = readCurrentStatus()
         } catch (_: Exception) {
@@ -63,7 +64,7 @@ class NetworkMonitor(context: Context) {
     fun stop() {
         if (!registered) return
         try {
-            connectivityManager.unregisterNetworkCallback(callback)
+            connectivityManager?.unregisterNetworkCallback(callback)
         } catch (_: Exception) {
             // Safe cleanup
         }
@@ -71,9 +72,14 @@ class NetworkMonitor(context: Context) {
     }
 
     fun readCurrentStatus(): NetworkStatus {
-        val activeNetwork = connectivityManager.activeNetwork ?: return NetworkStatus()
-        val caps = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return NetworkStatus()
-        return mapCapabilities(caps)
+        val cm = connectivityManager ?: return NetworkStatus()
+        return try {
+            val activeNetwork = cm.activeNetwork ?: return NetworkStatus()
+            val caps = cm.getNetworkCapabilities(activeNetwork) ?: return NetworkStatus()
+            mapCapabilities(caps)
+        } catch (_: Exception) {
+            NetworkStatus()
+        }
     }
 
     private fun mapCapabilities(caps: NetworkCapabilities): NetworkStatus {

@@ -175,9 +175,10 @@ class BleProximityManager(
     }
 
     private fun evaluateInitialStatus(): BleStatus {
-        if (adapter == null) return BleStatus.UNAVAILABLE
+        val bt = adapter ?: return BleStatus.UNAVAILABLE
         if (!hasBlePermissions()) return BleStatus.PERMISSION_REQUIRED
-        if (!adapter.isEnabled) return BleStatus.BLUETOOTH_OFF
+        val enabled = runCatching { bt.isEnabled }.getOrDefault(false)
+        if (!enabled) return BleStatus.BLUETOOTH_OFF
         return BleStatus.IDLE
     }
 

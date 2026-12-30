@@ -15,15 +15,30 @@ import com.example.core.EmergencyServiceState
 import com.example.core.GnssSatelliteMonitor
 import com.example.core.GnssSnapshot
 import com.example.core.HybridSyncEngine
+import com.example.core.ImeiSecurityVault
+import com.example.core.ImeiUnlockResult
 import com.example.core.IncomingSignalAlert
+import com.example.core.SecurityShieldReport
+import com.example.core.ShieldIntegrityState
 import com.example.core.LanNetworkInfo
 import com.example.core.LanPeerBeacon
 import com.example.core.LanRouteResult
 import com.example.core.LocalLanSignalTransport
 import com.example.core.NetworkMonitor
 import com.example.core.NetworkStatus
+import com.example.core.PairLinkPayload
+import com.example.core.PeerAckPacket
+import com.example.core.PeerLockAction
+import com.example.core.PeerLockCommand
+import com.example.core.PingAckResult
+import com.example.core.PingAckStatus
 import com.example.core.SignalAlertManager
 import com.example.core.SignalType
+import com.example.core.SimBridgeLayer
+import com.example.core.SimBridgeSnapshot
+import com.example.core.SimLockCheckStatus
+import com.example.core.SimLockManager
+import com.example.core.SimSnapshot
 import com.example.data.AppLanguage
 import com.example.data.CellMeshDatabase
 import com.example.data.CellMeshRepository
@@ -81,9 +96,14 @@ class CellMeshViewModel(application: Application) : AndroidViewModel(application
 
     private val lanTransport = LocalLanSignalTransport(
         onPeerBeacon = { beacon -> handleLanPeerDiscovered(beacon) },
+        onAckReceived = { ack -> handleAckReceived(ack) },
+        onLockCommandReceived = { cmd -> handleIncomingLockCommand(cmd) },
         onRouteResult = { route ->
             when (route) {
-                is LanRouteResult.Deliver -> handleIncomingSignal(route.alert, hops = route.hops)
+                is LanRouteResult.Deliver -> {
+                    handleIncomingSignal(route.alert, hops = route.hops)
+                    sendAutoAckForDelivery(route.alert)
+                }
                 is LanRouteResult.Forward -> handleRelayForward(route)
                 LanRouteResult.Ignore -> Unit
             }
@@ -103,6 +123,13 @@ class CellMeshViewModel(application: Application) : AndroidViewModel(application
     )
 
     val settings: StateFlow<RadarSettings> = prefs.settings
+    private val vaultSigningKey: ImeiSecurityVault.SigningKey by lazy {
+        ImeiSecurityVault.getOrCreateSigningKey(settings.value.deviceSignature)
+    }
+    private val _securityShield = MutableStateFlow(SecurityShieldReport())
+    val securityShield: StateFlow<SecurityShieldReport> = _securityShield.asStateFlow()
+    private val _simBridgeState = MutableStateFlow(SimBridgeSnapshot())
+    val simBridgeState: StateFlow<SimBridgeSnapshot> = _simBridgeState.asStateFlow()
     val networkStatus: StateFlow<NetworkStatus> = networkMonitor.status
     val isBleServiceRunning: StateFlow<Boolean> = BleMeshForegroundService.isRunning
     val bleServiceStats: StateFlow<BleServiceStats> = BleMeshForegroundService.stats
@@ -142,6 +169,27 @@ class CellMeshViewModel(application: Application) : AndroidViewModel(application
 
     private val _lastSignalStatus = MutableStateFlow<String?>(null)
     val lastSignalStatus: StateFlow<String?> = _lastSignalStatus.asStateFlow()
+
+    private val _pingAckHistory = MutableStateFlow<List<PingAckResult>>(emptyList())
+    val pingAckHistory: StateFlow<List<PingAckResult>> = _pingAckHistory.asStateFlow()
+
+    private val _ackedPacketIds = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val ackedPacketIds: StateFlow<Map<String, Long>> = _ackedPacketIds.asStateFlow()
+
+    private val pendingPingSentTimes = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private val _simSnapshot = MutableStateFlow(SimLockManager.readSnapshot(context))
+    val simSnapshot: StateFlow<SimSnapshot> = _simSnapshot.asStateFlow()
+
+    private val _simLockStatus = MutableStateFlow(
+        SimLockManager.evaluateStatus(_simSnapshot.value, settings.value)
+    )
+    val simLockStatus: StateFlow<SimLockCheckStatus> = _simLockStatus.asStateFlow()
+
+    private val _isAppLockedBySimGuard = MutableStateFlow(false)
+    val isAppLockedBySimGuard: StateFlow<Boolean> = _isAppLockedBySimGuard.asStateFlow()
+
+    private var simGuardManuallyUnlocked = false
 
     val towerLogs: StateFlow<List<CellTowerLogEntity>> = repository.towerLogs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -195,6 +243,7 @@ class CellMeshViewModel(application: Application) : AndroidViewModel(application
                         triggerHybridSync(isAuto = true)
                     }
                 }
+                refreshSimBridgeState()
             }
         }
     }
@@ -264,6 +313,7 @@ class CellMeshViewModel(application: Application) : AndroidViewModel(application
                     hasBlePermissions = bleManager.hasBlePermissions()
                 )
             }
+            refreshSimLockState()
         }
     }
 
@@ -286,7 +336,7 @@ class CellMeshViewModel(application: Application) : AndroidViewModel(application
             putExtra(BleMeshForegroundService.EXTRA_CALLER_ID, settings.value.virtualCallerId)
             putExtra(BleMeshForegroundService.EXTRA_TOWER_KEY, activeTowerKey)
         }
-        ContextCompat.startForegroundService(context, intent)
+        runCatching { ContextCompat.startForegroundService(context, intent) }
         if (settings.value.sandboxModeEnabled) {
             injectSandboxPeers(activeTowerKey)
         }
@@ -297,9 +347,479 @@ class CellMeshViewModel(application: Application) : AndroidViewModel(application
         lanTransport.pruneStalePeers()
         _deviceRadioStatus.value = DeviceRadioMonitor.read(context, lan)
         _emergencyServiceState.value = cellScanner.readEmergencyServiceState()
+        refreshSimLockState()
         viewModelScope.launch {
             broadcastPeerHelloNow()
         }
+    }
+
+    fun refreshSimLockState() {
+        val snap = SimLockManager.readSnapshot(context)
+        _simSnapshot.value = snap
+        val observedTowerMccMnc = _radarState.value.liveTowers.firstOrNull()?.let {
+            if (it.mcc != "—" && it.mnc != "—") "${it.mcc}-${it.mnc}" else ""
+        }.orEmpty()
+        val status = SimLockManager.evaluateStatus(snap, settings.value, observedTowerMccMnc)
+        _simLockStatus.value = status
+        val integrity = ImeiSecurityVault.verifyIntegrity(settings.value, vaultSigningKey)
+        val offlineRestricted = ImeiSecurityVault.isOfflineCarrierRestricted(
+            serviceState = _emergencyServiceState.value,
+            isAirplaneModeOn = _deviceRadioStatus.value.isAirplaneModeOn,
+            simState = snap.simState
+        )
+        val bypassForOffline = ImeiSecurityVault.shouldBypassSimGuardInOfflineMode(
+            simLockStatus = status,
+            simState = snap.simState,
+            offlineCarrierRestricted = offlineRestricted,
+            integrityState = integrity
+        )
+        val mismatch = status == SimLockCheckStatus.SIM_MISSING ||
+            status == SimLockCheckStatus.OPERATOR_MISMATCH
+        val pinProtected = settings.value.simPinLockHash.isNotBlank()
+        _isAppLockedBySimGuard.value = settings.value.simLockEnabled &&
+            mismatch &&
+            pinProtected &&
+            !simGuardManuallyUnlocked &&
+            !bypassForOffline
+        refreshSecurityShield()
+    }
+
+    fun lockToCurrentSim(): Boolean {
+        val snap = SimLockManager.readSnapshot(context)
+        _simSnapshot.value = snap
+        if (!snap.hasSim) return false
+        simGuardManuallyUnlocked = false
+        prefs.setSimLock(
+            fingerprint = snap.fingerprint,
+            mccMnc = snap.mccMnc,
+            label = snap.operatorName
+        )
+        refreshImeiSealIfLocked()
+        refreshSimLockState()
+        viewModelScope.launch {
+            repository.logEvent(
+                type = "SIM_LOCK",
+                summary = "SIM Lock Enabled (${snap.operatorName})",
+                detail = "Fingerprint ${snap.fingerprint} • MCC-MNC ${snap.mccMnc.ifBlank { "—" }}"
+            )
+        }
+        return true
+    }
+
+    fun lockToOperator(mccMnc: String, label: String) {
+        simGuardManuallyUnlocked = false
+        prefs.setSimLock(
+            fingerprint = "",
+            mccMnc = mccMnc,
+            label = label
+        )
+        refreshImeiSealIfLocked()
+        refreshSimLockState()
+        viewModelScope.launch {
+            repository.logEvent(
+                type = "SIM_LOCK",
+                summary = "Operator Lock Enabled ($label)",
+                detail = "Pinned MCC-MNC $mccMnc"
+            )
+        }
+    }
+
+    fun disableSimLock() {
+        if (blockIfPeerChangeLocked("SIM Lock disable")) return
+        simGuardManuallyUnlocked = false
+        prefs.clearSimLock()
+        refreshImeiSealIfLocked()
+        refreshSimLockState()
+        viewModelScope.launch {
+            repository.logEvent(
+                type = "SIM_LOCK",
+                summary = "SIM / Operator Lock Disabled",
+                detail = "App unlocked for any SIM or operator"
+            )
+        }
+    }
+
+    fun setSimGuardPin(pin: String): Boolean {
+        if (!SimLockManager.isValidPin(pin)) return false
+        val hash = SimLockManager.hashPin(pin, settings.value.deviceSignature)
+        prefs.setSimPinHash(hash)
+        simGuardManuallyUnlocked = true
+        refreshSimLockState()
+        return true
+    }
+
+    fun removeSimGuardPin() {
+        prefs.setSimPinHash("")
+        simGuardManuallyUnlocked = false
+        refreshSimLockState()
+    }
+
+    fun unlockSimGuardWithPin(pin: String): Boolean {
+        val ok = SimLockManager.verifyPin(
+            inputPin = pin,
+            expectedHash = settings.value.simPinLockHash,
+            salt = settings.value.deviceSignature
+        )
+        if (ok) {
+            simGuardManuallyUnlocked = true
+            _isAppLockedBySimGuard.value = false
+        }
+        return ok
+    }
+
+    fun enableSingleNodeLock(peerCallerId: String) {
+        val nodeId = settings.value.effectiveNodeId
+        prefs.setSingleNodeLock(nodeId = nodeId, peerCallerId = peerCallerId)
+        refreshSecurityShield()
+        val cleanPeer = peerCallerId.trim().uppercase()
+        viewModelScope.launch {
+            repository.logEvent(
+                type = "SIM_LOCK",
+                summary = "Single Node Lock Enabled",
+                detail = if (cleanPeer.isNotBlank()) {
+                    "Locked to $nodeId • 1-to-1 peer $cleanPeer"
+                } else {
+                    "Locked to single Node ID $nodeId"
+                }
+            )
+        }
+    }
+
+    fun disableSingleNodeLock() {
+        if (blockIfPeerChangeLocked("Single Node Lock disable")) return
+        prefs.clearSingleNodeLock()
+        refreshSecurityShield()
+        viewModelScope.launch {
+            repository.logEvent(
+                type = "SIM_LOCK",
+                summary = "Single Node Lock Disabled",
+                detail = "Accepting RING/PING from any nearby peer"
+            )
+        }
+    }
+
+    private fun computeShieldReport(current: RadarSettings, nowMs: Long = System.currentTimeMillis()): SecurityShieldReport {
+        val integrity = ImeiSecurityVault.verifyIntegrity(current, vaultSigningKey)
+        val bindingToken = ImeiSecurityVault.computeDeviceBindingToken(current, vaultSigningKey)
+        val offlineRestricted = ImeiSecurityVault.isOfflineCarrierRestricted(
+            serviceState = _emergencyServiceState.value,
+            isAirplaneModeOn = _deviceRadioStatus.value.isAirplaneModeOn,
+            simState = _simSnapshot.value.simState
+        )
+        return ImeiSecurityVault.evaluateShield(
+            settings = current,
+            integrityState = integrity,
+            nowMs = nowMs,
+            deviceBindingToken = bindingToken,
+            offlineContinuityActive = offlineRestricted
+        )
+    }
+
+    private fun refreshSecurityShield() {
+        _securityShield.value = computeShieldReport(settings.value)
+        refreshSimBridgeState()
+    }
+
+    private fun refreshSimBridgeState() {
+        val current = settings.value
+        val lan = lanTransport.lanInfo.value
+        val bleReady = _deviceRadioStatus.value.isBluetoothOn || BleMeshForegroundService.isRunning.value
+        val (usedMb, maxMb) = SimBridgeLayer.readAppRamUsageMb()
+        val snapshot = SimBridgeLayer.evaluate(
+            simSnapshot = _simSnapshot.value,
+            serviceState = _emergencyServiceState.value,
+            internetOnline = networkMonitor.status.value.isOnline,
+            lanInfo = lan,
+            isBleReady = bleReady,
+            bindingToken = _securityShield.value.deviceBindingToken,
+            autoFailoverEnabled = current.simBridgeAutoFailover,
+            ecoRadioModeEnabled = current.ecoRadioModeEnabled,
+            netOffAlwaysActive = current.netOffAlwaysActive,
+            appRamUsedMb = usedMb,
+            appRamMaxMb = maxMb
+        )
+        _simBridgeState.value = snapshot
+    }
+
+    fun setEcoRadioMode(enabled: Boolean) {
+        prefs.setEcoRadioMode(enabled)
+        if (enabled) {
+            // Trim cached ping history and stale peers to reduce heap pressure
+            _pingAckHistory.update { it.take(6) }
+            lanTransport.pruneStalePeers()
+        }
+        // Restart heartbeat loop so the updated Eco/Normal interval takes effect immediately
+        peerHeartbeatJob?.cancel()
+        peerHeartbeatJob = null
+        startPeerHeartbeatLoop()
+        refreshSimBridgeState()
+        viewModelScope.launch {
+            repository.logEvent(
+                type = "SCAN",
+                summary = if (enabled) "Eco Radio & Low-RAM Mode Enabled" else "Eco Radio Mode Disabled",
+                detail = "Heartbeat interval: ${_simBridgeState.value.heartbeatSeconds}s"
+            )
+        }
+    }
+
+    fun setSimBridgeAutoFailover(enabled: Boolean) {
+        if (!enabled && blockIfPeerChangeLocked("Auto-Failover Bridge pause")) return
+        prefs.setSimBridgeAutoFailover(enabled)
+        refreshSimBridgeState()
+        if (enabled && !_simBridgeState.value.simLayerReady) {
+            lanTransport.startListening(
+                scope = viewModelScope,
+                myCallerId = { settings.value.virtualCallerId },
+                myActiveTowerKey = { _radarState.value.liveTowers.firstOrNull()?.towerKey ?: "NO-CELL" }
+            )
+        }
+        viewModelScope.launch {
+            repository.logEvent(
+                type = "BLE_SERVICE_START",
+                summary = if (enabled) "SIM-Parallel Bridge Failover Enabled" else "SIM-Parallel Bridge Failover Paused",
+                detail = "Route: ${_simBridgeState.value.routeMode.name}"
+            )
+        }
+    }
+
+    private fun blockIfPeerChangeLocked(actionLabel: String): Boolean {
+        if (!settings.value.isChangeLockedByPeer) return false
+        val peer = settings.value.pairedPeerCallerId.ifBlank { "paired peer" }
+        _lastSignalStatus.value = "Locked by $peer — blocked: $actionLabel"
+        viewModelScope.launch {
+            repository.logEvent(
+                type = "SIM_LOCK",
+                summary = "Blocked by Paired Device Lock",
+                detail = "Action '$actionLabel' blocked while locked by $peer"
+            )
+        }
+        return true
+    }
+
+    fun savePairedPeer(peer: PairLinkPayload) {
+        if (blockIfPeerChangeLocked("Change paired device")) return
+        prefs.savePairedPeer(
+            callerId = peer.callerId,
+            nodeId = peer.nodeId,
+            bindToken = peer.bindToken
+        )
+        _lastSignalStatus.value = "Paired with ${peer.callerId} (${peer.bindToken})"
+        viewModelScope.launch {
+            repository.logEvent(
+                type = "BLE_RELAY",
+                summary = "Paired Peer Saved (${peer.callerId})",
+                detail = "Node ${peer.nodeId} • ${peer.bindToken}"
+            )
+        }
+    }
+
+    fun clearPairedPeer() {
+        if (blockIfPeerChangeLocked("Unlink paired device")) return
+        val oldPeer = settings.value.pairedPeerCallerId
+        prefs.clearPairedPeer()
+        _lastSignalStatus.value = "Unlinked $oldPeer"
+        viewModelScope.launch {
+            repository.logEvent(
+                type = "BLE_RELAY",
+                summary = "Paired Peer Unlinked",
+                detail = "Removed pairing with $oldPeer"
+            )
+        }
+    }
+
+    fun setRemoteLockConsent(enabled: Boolean) {
+        if (!enabled && blockIfPeerChangeLocked("Disable remote lock consent")) return
+        prefs.setRemoteLockEnabled(enabled)
+        viewModelScope.launch {
+            repository.logEvent(
+                type = "SIM_LOCK",
+                summary = if (enabled) "Paired Change Lock Consent Enabled" else "Paired Change Lock Consent Disabled",
+                detail = "Authorized peer: ${settings.value.pairedPeerCallerId.ifBlank { "none" }}"
+            )
+        }
+    }
+
+    fun localOverridePeerChangeLock() {
+        val peer = settings.value.pairedPeerCallerId
+        prefs.setChangeLockedByPeer(false)
+        _lastSignalStatus.value = "Local owner unlock cleared lock from $peer"
+        viewModelScope.launch {
+            repository.logEvent(
+                type = "SIM_LOCK",
+                summary = "Local Owner Override Unlock",
+                detail = "Cleared change lock placed by $peer"
+            )
+        }
+    }
+
+    fun sendRemoteLockCommand(action: PeerLockAction) {
+        val target = settings.value.pairedPeerCallerId.trim().uppercase()
+        if (target.isBlank()) return
+        viewModelScope.launch {
+            val packetId = "LCK-${UUID.randomUUID().toString().take(8).uppercase()}"
+            val sent = lanTransport.broadcastLockCommand(
+                packetId = packetId,
+                senderCallerId = settings.value.virtualCallerId,
+                targetCallerId = target,
+                action = action,
+                deviceSig = settings.value.deviceSignature
+            )
+            _lastSignalStatus.value = if (sent) {
+                "${action.code} → $target sent (waiting ACK)"
+            } else {
+                "Hotspot/LAN unavailable — cannot send ${action.code} to $target"
+            }
+            repository.logEvent(
+                type = "SIM_LOCK",
+                summary = "Sent ${action.code} to $target",
+                detail = "Packet $packetId • LAN=${if (sent) "ok" else "off"}"
+            )
+        }
+    }
+
+    fun handleIncomingLockCommand(cmd: PeerLockCommand) {
+        val current = settings.value
+        val authorizedPeer = current.pairedPeerCallerId.trim().uppercase()
+        if (!current.remoteLockEnabled || authorizedPeer.isBlank() ||
+            !cmd.senderCallerId.equals(authorizedPeer, ignoreCase = true)
+        ) {
+            return
+        }
+        val shouldLock = cmd.action == PeerLockAction.LOCK
+        prefs.setChangeLockedByPeer(shouldLock)
+        _lastSignalStatus.value = if (shouldLock) {
+            "Changes LOCKED by ${cmd.senderCallerId} ✓"
+        } else {
+            "Changes UNLOCKED by ${cmd.senderCallerId} ✓"
+        }
+        viewModelScope.launch {
+            val primaryDbm = _radarState.value.liveTowers.firstOrNull()?.dbm
+            lanTransport.broadcastAck(
+                refPacketId = cmd.packetId,
+                responderCallerId = current.virtualCallerId,
+                targetCallerId = cmd.senderCallerId,
+                origTs = cmd.timestamp,
+                signalDbm = primaryDbm
+            )
+            repository.logEvent(
+                type = "SIM_LOCK",
+                summary = if (shouldLock) "Change Lock ON by ${cmd.senderCallerId}" else "Change Lock OFF by ${cmd.senderCallerId}",
+                detail = "Verified packet ${cmd.packetId} over Hotspot/LAN"
+            )
+        }
+    }
+
+    private fun refreshImeiSealIfLocked() {
+        val current = settings.value
+        if (!current.imeiLockEnabled || current.lockedImeiHash.isBlank()) {
+            refreshSecurityShield()
+            return
+        }
+        val seal = ImeiSecurityVault.computeIntegritySeal(
+            imeiHash = current.lockedImeiHash,
+            virtualNodeId = current.virtualNodeId,
+            lockedOperatorMccMnc = current.lockedOperatorMccMnc,
+            deviceSignature = current.deviceSignature,
+            signingKey = vaultSigningKey
+        )
+        prefs.updateImeiIntegritySeal(seal, vaultSigningKey.isHardwareKeystore)
+        refreshSecurityShield()
+    }
+
+    fun setScreenPrivacy(enabled: Boolean) {
+        prefs.setScreenPrivacy(enabled)
+        refreshSecurityShield()
+    }
+
+    fun lockWithImei(inputImei: String): Boolean {
+        if (!SimLockManager.isValidImei(inputImei)) return false
+        val current = settings.value
+        val digest = ImeiSecurityVault.computeImeiDigest(inputImei, current.deviceSignature, vaultSigningKey)
+        val mask = SimLockManager.imeiMask(inputImei)
+        val seal = ImeiSecurityVault.computeIntegritySeal(
+            imeiHash = digest,
+            virtualNodeId = current.virtualNodeId,
+            lockedOperatorMccMnc = current.lockedOperatorMccMnc,
+            deviceSignature = current.deviceSignature,
+            signingKey = vaultSigningKey
+        )
+        prefs.setImeiLockWithSeal(
+            hash = digest,
+            mask = mask,
+            seal = seal,
+            isKeystoreBacked = vaultSigningKey.isHardwareKeystore
+        )
+        refreshSecurityShield()
+        viewModelScope.launch {
+            repository.logEvent(
+                type = "SIM_LOCK",
+                summary = "IMEI Shield Lock Enabled",
+                detail = "Keystore=${vaultSigningKey.isHardwareKeystore} • Masked $mask"
+            )
+        }
+        return true
+    }
+
+    fun verifyAndUnlockImei(inputImei: String): ImeiUnlockResult {
+        val now = System.currentTimeMillis()
+        val current = settings.value
+        val cooldownSec = ImeiSecurityVault.remainingCooldownSeconds(current.imeiLockoutUntilMs, now)
+        if (cooldownSec > 0L) {
+            refreshSecurityShield()
+            return ImeiUnlockResult.RateLimited(cooldownSec)
+        }
+
+        val integrity = ImeiSecurityVault.verifyIntegrity(current, vaultSigningKey)
+        if (integrity == ShieldIntegrityState.TAMPERED) {
+            refreshSecurityShield()
+            viewModelScope.launch {
+                repository.logEvent(
+                    type = "SIM_LOCK",
+                    summary = "IMEI Seal Tamper Alert",
+                    detail = "Integrity seal mismatch detected during unlock attempt"
+                )
+            }
+            return ImeiUnlockResult.Tampered
+        }
+
+        val ok = ImeiSecurityVault.verifyImeiDigest(
+            rawImei = inputImei,
+            expectedHash = current.lockedImeiHash,
+            deviceSalt = current.deviceSignature,
+            signingKey = vaultSigningKey
+        )
+        if (!ok) {
+            val attempts = current.failedImeiAttempts + 1
+            val lockoutMs = ImeiSecurityVault.nextLockoutDurationMs(attempts)
+            val lockoutUntil = if (lockoutMs > 0L) now + lockoutMs else 0L
+            prefs.recordFailedImeiAttempt(attempts, lockoutUntil)
+            refreshSecurityShield()
+            return if (lockoutMs > 0L) {
+                viewModelScope.launch {
+                    repository.logEvent(
+                        type = "SIM_LOCK",
+                        summary = "IMEI Unlock Cooldown Triggered",
+                        detail = "Blocked for ${lockoutMs / 1000L}s after $attempts failed attempts"
+                    )
+                }
+                ImeiUnlockResult.RateLimited(lockoutMs / 1000L)
+            } else {
+                val left = (ImeiSecurityVault.COOLDOWN_THRESHOLD - attempts).coerceAtLeast(0)
+                ImeiUnlockResult.Mismatch(attemptsUsed = attempts, remainingBeforeCooldown = left)
+            }
+        }
+
+        val oldMask = current.lockedImeiMask
+        prefs.clearImeiLock()
+        refreshSecurityShield()
+        viewModelScope.launch {
+            repository.logEvent(
+                type = "SIM_LOCK",
+                summary = "IMEI Shield Lock Unlocked",
+                detail = "Verified & cleared masked IMEI $oldMask"
+            )
+        }
+        return ImeiUnlockResult.Success
     }
 
     fun scanEmergencyMeshDevices() {
@@ -316,7 +836,12 @@ class CellMeshViewModel(application: Application) : AndroidViewModel(application
             while (isActive) {
                 broadcastPeerHelloNow()
                 lanTransport.pruneStalePeers()
-                delay(if (settings.value.netOffAlwaysActive) 6_000L else 15_000L)
+                delay(
+                    SimBridgeLayer.heartbeatIntervalMs(
+                        ecoModeEnabled = settings.value.ecoRadioModeEnabled,
+                        netOffAlwaysActive = settings.value.netOffAlwaysActive
+                    )
+                )
             }
         }
     }
@@ -325,10 +850,11 @@ class CellMeshViewModel(application: Application) : AndroidViewModel(application
         val primaryTower = _radarState.value.liveTowers.firstOrNull()
         lanTransport.broadcastPeerHello(
             callerId = settings.value.virtualCallerId,
-            virtualNodeId = settings.value.virtualNodeId,
+            virtualNodeId = settings.value.effectiveNodeId,
             towerKey = primaryTower?.towerKey ?: "NO-CELL",
             serviceState = _emergencyServiceState.value,
-            signalDbm = primaryTower?.dbm
+            signalDbm = primaryTower?.dbm,
+            deviceSig = settings.value.deviceSignature
         )
     }
 
@@ -380,7 +906,7 @@ class CellMeshViewModel(application: Application) : AndroidViewModel(application
                 repository.logEvent(
                     type = "BLE_SERVICE_START",
                     summary = "Always-Active Net-Off Mode Enabled",
-                    detail = "Node ${settings.value.virtualNodeId} • Simultaneous Hotspot/LAN + BLE TX/RX"
+                    detail = "Node ${settings.value.effectiveNodeId} • Simultaneous Hotspot/LAN + BLE TX/RX"
                 )
             }
         } else {
@@ -394,7 +920,7 @@ class CellMeshViewModel(application: Application) : AndroidViewModel(application
                 repository.logEvent(
                     type = "BLE_SERVICE_STOP",
                     summary = "Always-Active Net-Off Mode Paused",
-                    detail = "Node ${settings.value.virtualNodeId} returned to manual standby"
+                    detail = "Node ${settings.value.effectiveNodeId} returned to manual standby"
                 )
             }
         }
@@ -443,10 +969,10 @@ class CellMeshViewModel(application: Application) : AndroidViewModel(application
         val intent = Intent(context, RadarForegroundService::class.java)
         if (isServiceRunning.value) {
             intent.action = RadarForegroundService.ACTION_STOP
-            context.startService(intent)
+            runCatching { context.startService(intent) }
         } else {
             intent.action = RadarForegroundService.ACTION_START
-            ContextCompat.startForegroundService(context, intent)
+            runCatching { ContextCompat.startForegroundService(context, intent) }
         }
     }
 
@@ -615,19 +1141,35 @@ class CellMeshViewModel(application: Application) : AndroidViewModel(application
                 repository.logEvent(
                     type = "SCAN",
                     summary = "Sandbox Mode Enabled",
-                    detail = "Explicitly labeled test towers & peer nodes loaded",
+                    detail = "Virtual Test Node ${settings.value.effectiveNodeId} • test towers & peers loaded",
                     recordCount = towers.size
                 )
                 performCellScan(logToDb = false)
+                broadcastPeerHelloNow()
             } else {
                 repository.clearSandboxData()
                 repository.logEvent(
                     type = "SCAN",
                     summary = "Sandbox Mode Disabled",
-                    detail = "Sandbox test records cleared"
+                    detail = "Test records cleared • restored Node ${settings.value.effectiveNodeId}"
                 )
                 performCellScan(logToDb = false)
+                broadcastPeerHelloNow()
             }
+        }
+    }
+
+    fun rotateVirtualTestNodeId() {
+        if (!settings.value.sandboxModeEnabled) return
+        if (blockIfPeerChangeLocked("Rotate virtual Node ID")) return
+        val nextId = prefs.rotateVirtualTestNodeId()
+        viewModelScope.launch {
+            repository.logEvent(
+                type = "SCAN",
+                summary = "Virtual Test Node ID Rotated",
+                detail = "Active test Node ID: $nextId"
+            )
+            broadcastPeerHelloNow()
         }
     }
 
@@ -729,6 +1271,16 @@ class CellMeshViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun handleIncomingSignal(alert: IncomingSignalAlert, hops: Int = 1) {
+        if (!SimLockManager.isSignalAllowedBySingleLock(alert.senderSignature, alert.signalType, settings.value)) {
+            viewModelScope.launch {
+                repository.logEvent(
+                    type = "SIM_LOCK",
+                    summary = "Blocked by Single Node Lock",
+                    detail = "Ignored ${alert.signalType.code} from ${alert.senderSignature} (locked peer: ${settings.value.lockedPeerCallerId})"
+                )
+            }
+            return
+        }
         if (!signalAlertManager.markAndCheckNew(alert.packetId)) return
         signalAlertManager.triggerIncomingAlert(alert, forceShow = true)
         viewModelScope.launch {
@@ -798,6 +1350,7 @@ class CellMeshViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setVirtualCallerId(callerId: String) {
+        if (blockIfPeerChangeLocked("Change Virtual Caller ID")) return
         prefs.setVirtualCallerId(callerId)
         val activeTowerKey = _radarState.value.liveTowers.firstOrNull()?.towerKey ?: "NO-CELL"
         refreshBleBeaconContext(settings.value.virtualCallerId, activeTowerKey)
@@ -835,6 +1388,39 @@ class CellMeshViewModel(application: Application) : AndroidViewModel(application
                 )
             )
 
+            // Track live delivery ACK + RTT for PING (and delivery confirmation for RING/SOS)
+            val sentAtMs = System.currentTimeMillis()
+            pendingPingSentTimes[packetId] = sentAtMs
+            if (signalType == SignalType.PING) {
+                _pingAckHistory.update { existing ->
+                    (listOf(
+                        PingAckResult(
+                            packetId = packetId,
+                            targetCallerId = cleanTarget,
+                            status = PingAckStatus.WAITING,
+                            sentAtMs = sentAtMs
+                        )
+                    ) + existing).take(8)
+                }
+                viewModelScope.launch {
+                    delay(6_000L)
+                    var timedOut = false
+                    _pingAckHistory.update { list ->
+                        list.map { item ->
+                            if (item.packetId == packetId && item.status == PingAckStatus.WAITING) {
+                                timedOut = true
+                                item.copy(status = PingAckStatus.TIMEOUT)
+                            } else {
+                                item
+                            }
+                        }
+                    }
+                    if (timedOut) {
+                        _lastSignalStatus.value = "PING → $cleanTarget • No ACK (6s timeout)"
+                    }
+                }
+            }
+
             // 2. Primary Net-Off transport: Hotspot / Wi-Fi LAN UDP broadcast with Caller ID targeting & IC radio dBm
             val currentLan = lanTransport.refreshLanInfo()
             val lanSent = lanTransport.broadcastSignal(
@@ -845,7 +1431,9 @@ class CellMeshViewModel(application: Application) : AndroidViewModel(application
                 note = cleanNote,
                 targetCallerId = cleanTarget,
                 senderSignalDbm = primaryTower?.dbm,
-                hops = 0
+                hops = 0,
+                deviceSig = settings.value.deviceSignature,
+                nodeId = settings.value.effectiveNodeId
             )
 
             // 3. Fallback / dual Net-Off transport: targeted BLE alert beacon burst (zero internet / zero SIM)
@@ -882,6 +1470,68 @@ class CellMeshViewModel(application: Application) : AndroidViewModel(application
             if (networkStatus.value.isOnline && settings.value.autoSyncEnabled) {
                 triggerHybridSync(isAuto = true)
             }
+        }
+    }
+
+    private fun sendAutoAckForDelivery(alert: IncomingSignalAlert) {
+        viewModelScope.launch {
+            val primaryDbm = _radarState.value.liveTowers.firstOrNull()?.dbm
+            lanTransport.broadcastAck(
+                refPacketId = alert.packetId,
+                responderCallerId = settings.value.virtualCallerId,
+                targetCallerId = alert.senderSignature,
+                origTs = 0L,
+                signalDbm = primaryDbm
+            )
+        }
+    }
+
+    private fun handleAckReceived(ack: PeerAckPacket) {
+        val now = System.currentTimeMillis()
+        val localSentAt = pendingPingSentTimes[ack.refPacketId]
+        val rttMs = when {
+            localSentAt != null -> (now - localSentAt).coerceAtLeast(1L)
+            ack.origTs > 0L -> (now - ack.origTs).coerceAtLeast(1L)
+            else -> 1L
+        }
+        _ackedPacketIds.update { it + (ack.refPacketId to rttMs) }
+        _pingAckHistory.update { list ->
+            val exists = list.any { it.packetId == ack.refPacketId }
+            if (exists) {
+                list.map { item ->
+                    if (item.packetId == ack.refPacketId) {
+                        item.copy(
+                            status = PingAckStatus.ACKED,
+                            responderCallerId = ack.responderCallerId,
+                            rttMs = rttMs,
+                            ackedAtMs = now
+                        )
+                    } else {
+                        item
+                    }
+                }
+            } else {
+                (listOf(
+                    PingAckResult(
+                        packetId = ack.refPacketId,
+                        targetCallerId = ack.responderCallerId,
+                        responderCallerId = ack.responderCallerId,
+                        rttMs = rttMs,
+                        status = PingAckStatus.ACKED,
+                        sentAtMs = localSentAt ?: now,
+                        ackedAtMs = now
+                    )
+                ) + list).take(8)
+            }
+        }
+        _lastSignalStatus.value = "ACK ✓ from ${ack.responderCallerId} • ${rttMs} ms (${ack.refPacketId})"
+        viewModelScope.launch {
+            repository.logEvent(
+                type = "BLE_RELAY",
+                summary = "Delivery ACK from ${ack.responderCallerId} (${rttMs} ms)",
+                detail = "Confirmed packet ${ack.refPacketId} over Hotspot/LAN",
+                recordCount = 1
+            )
         }
     }
 

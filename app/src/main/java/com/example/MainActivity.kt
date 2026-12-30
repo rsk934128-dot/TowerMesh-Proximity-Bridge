@@ -1,8 +1,10 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -40,6 +42,7 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -47,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -54,6 +58,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.core.SignalType
 import com.example.data.AppLanguage
 import com.example.ui.components.IncomingSignalDialog
+import com.example.ui.components.SimLockOverlayDialog
 import com.example.ui.screens.LogsScreen
 import com.example.ui.screens.NetOffScreen
 import com.example.ui.screens.PeersScreen
@@ -110,6 +115,29 @@ fun CellMeshApp(vm: CellMeshViewModel = viewModel()) {
     val lanPeers by vm.lanPeers.collectAsStateWithLifecycle()
     val deviceRadioStatus by vm.deviceRadioStatus.collectAsStateWithLifecycle()
     val lastSignalStatus by vm.lastSignalStatus.collectAsStateWithLifecycle()
+    val pingAckHistory by vm.pingAckHistory.collectAsStateWithLifecycle()
+    val ackedPacketIds by vm.ackedPacketIds.collectAsStateWithLifecycle()
+    val simSnapshot by vm.simSnapshot.collectAsStateWithLifecycle()
+    val simLockStatus by vm.simLockStatus.collectAsStateWithLifecycle()
+    val isAppLockedBySimGuard by vm.isAppLockedBySimGuard.collectAsStateWithLifecycle()
+    val securityShield by vm.securityShield.collectAsStateWithLifecycle()
+    val simBridgeState by vm.simBridgeState.collectAsStateWithLifecycle()
+
+    val hostActivity = LocalContext.current as? Activity
+    val shouldProtectScreen = settings.screenPrivacyEnabled || isAppLockedBySimGuard
+    DisposableEffect(hostActivity, shouldProtectScreen) {
+        val window = hostActivity?.window
+        if (shouldProtectScreen) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        onDispose {
+            if (!settings.screenPrivacyEnabled) {
+                window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
 
     val strings = stringsFor(settings.language)
     var currentTab by rememberSaveable { mutableStateOf(CellMeshTab.RADAR) }
@@ -295,6 +323,8 @@ fun CellMeshApp(vm: CellMeshViewModel = viewModel()) {
                                 lanPeers = lanPeers,
                                 nearbyPeers = nearbyPeers,
                                 messages = meshMessages,
+                                pingAckHistory = pingAckHistory,
+                                ackedPacketIds = ackedPacketIds,
                                 lastSignalStatus = lastSignalStatus,
                                 onToggleAlwaysActive = { vm.toggleNetOffAlwaysActive(it) },
                                 onRefreshStatus = { vm.refreshRadioStatus() },
@@ -303,6 +333,18 @@ fun CellMeshApp(vm: CellMeshViewModel = viewModel()) {
                                 onSendNetOffSignal = { type, note, target ->
                                     vm.sendRingSignal(signalType = type, note = note, targetCallerId = target)
                                 },
+                                onToggleRadioTest = { vm.setSandboxMode(it) },
+                                onRotateVirtualTestId = { vm.rotateVirtualTestNodeId() },
+                                securityShield = securityShield,
+                                simSnapshot = simSnapshot,
+                                simBridgeState = simBridgeState,
+                                onToggleSimBridgeFailover = { vm.setSimBridgeAutoFailover(it) },
+                                onToggleEcoMode = { vm.setEcoRadioMode(it) },
+                                onPairPeer = { vm.savePairedPeer(it) },
+                                onUnlinkPeer = { vm.clearPairedPeer() },
+                                onToggleRemoteLockConsent = { vm.setRemoteLockConsent(it) },
+                                onSendRemoteLock = { vm.sendRemoteLockCommand(it) },
+                                onLocalOverrideUnlock = { vm.localOverridePeerChangeLock() },
                                 modifier = contentModifier
                             )
 
@@ -333,6 +375,19 @@ fun CellMeshApp(vm: CellMeshViewModel = viewModel()) {
                                 onSetLanguage = { vm.setLanguage(it) },
                                 onSetThemeMode = { vm.setThemeMode(it) },
                                 onClearHistory = { vm.clearSyncHistory() },
+                                simSnapshot = simSnapshot,
+                                simLockStatus = simLockStatus,
+                                onLockCurrentSim = { vm.lockToCurrentSim() },
+                                onLockOperator = { code, label -> vm.lockToOperator(code, label) },
+                                onDisableSimLock = { vm.disableSimLock() },
+                                onSaveSimPin = { vm.setSimGuardPin(it) },
+                                onRemoveSimPin = { vm.removeSimGuardPin() },
+                                onEnableSingleNodeLock = { vm.enableSingleNodeLock(it) },
+                                onDisableSingleNodeLock = { vm.disableSingleNodeLock() },
+                                onLockImei = { vm.lockWithImei(it) },
+                                onUnlockImei = { vm.verifyAndUnlockImei(it) },
+                                securityShield = securityShield,
+                                onSetScreenPrivacy = { vm.setScreenPrivacy(it) },
                                 modifier = contentModifier
                             )
                         }
@@ -348,6 +403,16 @@ fun CellMeshApp(vm: CellMeshViewModel = viewModel()) {
                 strings = strings,
                 onSilence = { vm.silenceIncomingAlert() },
                 onReplyAck = { vm.replyAckToAlert(alert) }
+            )
+        }
+
+        // PIN-gated SIM Guard unlock overlay when a locked SIM/operator is missing or swapped
+        if (isAppLockedBySimGuard) {
+            SimLockOverlayDialog(
+                strings = strings,
+                lockStatus = simLockStatus,
+                lockedLabel = settings.lockedOperatorLabel.ifBlank { settings.lockedOperatorMccMnc },
+                onUnlock = { pin -> vm.unlockSimGuardWithPin(pin) }
             )
         }
     }

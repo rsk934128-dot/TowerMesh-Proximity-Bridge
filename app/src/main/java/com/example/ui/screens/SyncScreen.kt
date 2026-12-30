@@ -53,12 +53,18 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.core.ImeiUnlockResult
 import com.example.core.NetworkStatus
+import com.example.core.SecurityShieldReport
+import com.example.core.SimLockCheckStatus
+import com.example.core.SimSnapshot
 import com.example.data.AppLanguage
 import com.example.data.RadarSettings
 import com.example.data.SyncEventEntity
 import com.example.data.ThemeMode
 import com.example.ui.UiStrings
+import com.example.ui.components.SecurityShieldBanner
+import com.example.ui.components.SimLockCard
 import com.example.ui.components.StatusPill
 import com.example.ui.components.formatDateTime
 import com.example.ui.theme.AlertCoral
@@ -87,6 +93,19 @@ fun SyncScreen(
     onSetLanguage: (AppLanguage) -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
     onClearHistory: () -> Unit,
+    simSnapshot: SimSnapshot = SimSnapshot(),
+    simLockStatus: SimLockCheckStatus = SimLockCheckStatus.DISABLED,
+    onLockCurrentSim: () -> Boolean = { false },
+    onLockOperator: (String, String) -> Unit = { _, _ -> },
+    onDisableSimLock: () -> Unit = {},
+    onSaveSimPin: (String) -> Boolean = { false },
+    onRemoveSimPin: () -> Unit = {},
+    onEnableSingleNodeLock: (String) -> Unit = {},
+    onDisableSingleNodeLock: () -> Unit = {},
+    onLockImei: (String) -> Boolean = { false },
+    onUnlockImei: (String) -> ImeiUnlockResult = { ImeiUnlockResult.Mismatch(0, 5) },
+    securityShield: SecurityShieldReport = SecurityShieldReport(),
+    onSetScreenPrivacy: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var endpointDraft by remember(settings.syncEndpoint) { mutableStateOf(settings.syncEndpoint) }
@@ -107,6 +126,35 @@ fun SyncScreen(
                 text = strings.syncCenterTitle,
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onBackground
+            )
+        }
+
+        // 4-Layer IMEI Security Shield summary + FLAG_SECURE privacy toggle
+        item {
+            SecurityShieldBanner(
+                strings = strings,
+                report = securityShield,
+                screenPrivacyEnabled = settings.screenPrivacyEnabled,
+                onToggleScreenPrivacy = onSetScreenPrivacy
+            )
+        }
+
+        // Software SIM Lock & Operator Guard Card
+        item {
+            SimLockCard(
+                strings = strings,
+                settings = settings,
+                simSnapshot = simSnapshot,
+                lockStatus = simLockStatus,
+                onLockCurrentSim = onLockCurrentSim,
+                onLockOperator = onLockOperator,
+                onDisableLock = onDisableSimLock,
+                onSavePin = onSaveSimPin,
+                onRemovePin = onRemoveSimPin,
+                onEnableSingleNodeLock = onEnableSingleNodeLock,
+                onDisableSingleNodeLock = onDisableSingleNodeLock,
+                onLockImei = onLockImei,
+                onUnlockImei = onUnlockImei
             )
         }
 

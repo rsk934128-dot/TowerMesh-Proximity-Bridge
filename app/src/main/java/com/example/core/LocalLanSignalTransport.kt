@@ -32,7 +32,57 @@ data class LanPeerBeacon(
     val serviceState: String = EmergencyServiceState.UNKNOWN.code,
     val signalDbm: Int? = null,
     val sourceIp: String = "—",
-    val lastSeenAt: Long = System.currentTimeMillis()
+    val lastSeenAt: Long = System.currentTimeMillis(),
+    val isAuthVerified: Boolean = false
+)
+
+data class PeerAckPacket(
+    val refPacketId: String,
+    val responderCallerId: String,
+    val targetCallerId: String,
+    val origTs: Long,
+    val ackTs: Long,
+    val signalDbm: Int? = null,
+    val sourceIp: String = "—"
+)
+
+enum class PeerLockAction(val code: String) {
+    LOCK("LOCK"),
+    UNLOCK("UNLOCK");
+
+    companion object {
+        fun fromCode(code: String?): PeerLockAction? = when (code?.trim()?.uppercase()) {
+            "LOCK" -> LOCK
+            "UNLOCK" -> UNLOCK
+            else -> null
+        }
+    }
+}
+
+data class PeerLockCommand(
+    val packetId: String,
+    val senderCallerId: String,
+    val targetCallerId: String,
+    val action: PeerLockAction,
+    val deviceSig: String,
+    val timestamp: Long,
+    val sourceIp: String = "—"
+)
+
+enum class PingAckStatus {
+    WAITING,
+    ACKED,
+    TIMEOUT
+}
+
+data class PingAckResult(
+    val packetId: String,
+    val targetCallerId: String,
+    val responderCallerId: String? = null,
+    val rttMs: Long? = null,
+    val status: PingAckStatus = PingAckStatus.WAITING,
+    val sentAtMs: Long = System.currentTimeMillis(),
+    val ackedAtMs: Long? = null
 )
 
 sealed class LanRouteResult {
@@ -60,6 +110,8 @@ sealed class LanRouteResult {
 class LocalLanSignalTransport(
     private val port: Int = DEFAULT_PORT,
     private val onPeerBeacon: (LanPeerBeacon) -> Unit = {},
+    private val onAckReceived: (PeerAckPacket) -> Unit = {},
+    private val onLockCommandReceived: (PeerLockCommand) -> Unit = {},
     private val onRouteResult: (LanRouteResult) -> Unit
 ) {
     private var listenJob: Job? = null
@@ -104,7 +156,18 @@ class LocalLanSignalTransport(
                     sock.receive(packet)
                     val jsonText = String(packet.data, packet.offset, packet.length, StandardCharsets.UTF_8)
                     val callerId = myCallerId()
-                    val hello = parsePeerHello(jsonText, callerId, packet.address?.hostAddress ?: "—")
+                    val srcIp = packet.address?.hostAddress ?: "—"
+                    val ack = parseAckPacket(jsonText, callerId, srcIp)
+                    if (ack != null) {
+                        onAckReceived(ack)
+                        continue
+                    }
+                    val lockCmd = parseLockCommand(jsonText, callerId, srcIp)
+                    if (lockCmd != null) {
+                        onLockCommandReceived(lockCmd)
+                        continue
+                    }
+                    val hello = parsePeerHello(jsonText, callerId, srcIp)
                     if (hello != null) {
                         recordDiscoveredPeer(hello)
                         onPeerBeacon(hello)
@@ -144,7 +207,9 @@ class LocalLanSignalTransport(
         note: String,
         targetCallerId: String = "BROADCAST",
         senderSignalDbm: Int? = null,
-        hops: Int = 0
+        hops: Int = 0,
+        deviceSig: String = "",
+        nodeId: String = ""
     ): Boolean = withContext(Dispatchers.IO) {
         refreshLanInfo()
         val payload = serializeSignalPacket(
@@ -155,7 +220,9 @@ class LocalLanSignalTransport(
             note = note,
             targetCallerId = targetCallerId,
             senderSignalDbm = senderSignalDbm,
-            hops = hops
+            hops = hops,
+            deviceSig = deviceSig,
+            nodeId = nodeId
         ).toByteArray(StandardCharsets.UTF_8)
 
         val targets = linkedSetOf(InetAddress.getByName("255.255.255.255"))
@@ -212,7 +279,8 @@ class LocalLanSignalTransport(
         virtualNodeId: String,
         towerKey: String,
         serviceState: EmergencyServiceState,
-        signalDbm: Int? = null
+        signalDbm: Int? = null,
+        deviceSig: String = ""
     ): Boolean = withContext(Dispatchers.IO) {
         refreshLanInfo()
         val payload = serializePeerHello(
@@ -220,7 +288,43 @@ class LocalLanSignalTransport(
             virtualNodeId = virtualNodeId,
             towerKey = towerKey,
             serviceState = serviceState,
+            signalDbm = signalDbm,
+            deviceSig = deviceSig
+        ).toByteArray(StandardCharsets.UTF_8)
+        sendUdpBroadcast(payload)
+    }
+
+    suspend fun broadcastAck(
+        refPacketId: String,
+        responderCallerId: String,
+        targetCallerId: String,
+        origTs: Long = 0L,
+        signalDbm: Int? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        val payload = serializeAckPacket(
+            refPacketId = refPacketId,
+            responderCallerId = responderCallerId,
+            targetCallerId = targetCallerId,
+            origTs = origTs,
             signalDbm = signalDbm
+        ).toByteArray(StandardCharsets.UTF_8)
+        sendUdpBroadcast(payload)
+    }
+
+    suspend fun broadcastLockCommand(
+        packetId: String,
+        senderCallerId: String,
+        targetCallerId: String,
+        action: PeerLockAction,
+        deviceSig: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        refreshLanInfo()
+        val payload = serializeLockCommand(
+            packetId = packetId,
+            senderCallerId = senderCallerId,
+            targetCallerId = targetCallerId,
+            action = action,
+            deviceSig = deviceSig
         ).toByteArray(StandardCharsets.UTF_8)
         sendUdpBroadcast(payload)
     }
@@ -266,8 +370,11 @@ class LocalLanSignalTransport(
             virtualNodeId: String,
             towerKey: String,
             serviceState: EmergencyServiceState,
-            signalDbm: Int? = null
+            signalDbm: Int? = null,
+            deviceSig: String = ""
         ): String {
+            val ts = System.currentTimeMillis()
+            val cleanSig = deviceSig.trim()
             return JSONObject().apply {
                 put("protocol", "cellmesh-hello-v1")
                 put("callerId", callerId)
@@ -275,7 +382,12 @@ class LocalLanSignalTransport(
                 put("towerKey", towerKey)
                 put("serviceState", serviceState.code)
                 if (signalDbm != null) put("dbm", signalDbm)
-                put("ts", System.currentTimeMillis())
+                put("ts", ts)
+                if (cleanSig.isNotBlank()) {
+                    put("devSig", cleanSig)
+                    val fields = "HELLO|$cleanSig|$callerId|$virtualNodeId|$towerKey|${serviceState.code}|$ts"
+                    put("authTag", ImeiSecurityVault.computeOfflinePacketTag(fields))
+                }
             }.toString()
         }
 
@@ -289,14 +401,135 @@ class LocalLanSignalTransport(
                 if (obj.optString("protocol") != "cellmesh-hello-v1") return null
                 val callerId = obj.optString("callerId").trim().takeIf { it.isNotBlank() } ?: return null
                 if (callerId.equals(myCallerId.trim(), ignoreCase = true)) return null
+                val nodeId = obj.optString("nodeId", "—").ifBlank { "—" }
+                val towerKey = obj.optString("towerKey", "NO-CELL").ifBlank { "NO-CELL" }
+                val serviceState = obj.optString("serviceState", EmergencyServiceState.UNKNOWN.code)
+                val authTag = obj.optString("authTag", "").trim()
+                val devSig = obj.optString("devSig", "").trim()
+                val ts = obj.optLong("ts", 0L)
+                val verified = if (authTag.isNotBlank()) {
+                    val fields = "HELLO|$devSig|$callerId|$nodeId|$towerKey|$serviceState|$ts"
+                    if (!ImeiSecurityVault.verifyOfflinePacketTag(fields, authTag)) return null
+                    true
+                } else {
+                    false
+                }
                 LanPeerBeacon(
                     callerId = callerId,
-                    virtualNodeId = obj.optString("nodeId", "—").ifBlank { "—" },
-                    towerKey = obj.optString("towerKey", "NO-CELL").ifBlank { "NO-CELL" },
-                    serviceState = obj.optString("serviceState", EmergencyServiceState.UNKNOWN.code),
+                    virtualNodeId = nodeId,
+                    towerKey = towerKey,
+                    serviceState = serviceState,
                     signalDbm = if (obj.has("dbm")) obj.optInt("dbm") else null,
                     sourceIp = sourceIp,
-                    lastSeenAt = System.currentTimeMillis()
+                    lastSeenAt = System.currentTimeMillis(),
+                    isAuthVerified = verified
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        fun serializeAckPacket(
+            refPacketId: String,
+            responderCallerId: String,
+            targetCallerId: String,
+            origTs: Long = 0L,
+            signalDbm: Int? = null
+        ): String {
+            return JSONObject().apply {
+                put("protocol", "cellmesh-ack-v1")
+                put("refPacketId", refPacketId)
+                put("sender", responderCallerId)
+                put("target", targetCallerId.trim().uppercase())
+                put("origTs", origTs)
+                put("ackTs", System.currentTimeMillis())
+                if (signalDbm != null) put("dbm", signalDbm)
+            }.toString()
+        }
+
+        fun parseAckPacket(
+            jsonText: String,
+            myCallerId: String,
+            sourceIp: String = "—"
+        ): PeerAckPacket? {
+            return try {
+                val obj = JSONObject(jsonText)
+                if (obj.optString("protocol") != "cellmesh-ack-v1") return null
+                val refPacketId = obj.optString("refPacketId").trim().takeIf { it.isNotBlank() } ?: return null
+                val responder = obj.optString("sender").trim().takeIf { it.isNotBlank() } ?: return null
+                if (responder.equals(myCallerId.trim(), ignoreCase = true)) return null
+                val target = obj.optString("target").trim()
+                if (target.isNotBlank() && !target.equals(myCallerId.trim(), ignoreCase = true)) return null
+                PeerAckPacket(
+                    refPacketId = refPacketId,
+                    responderCallerId = responder,
+                    targetCallerId = target,
+                    origTs = obj.optLong("origTs", 0L),
+                    ackTs = obj.optLong("ackTs", System.currentTimeMillis()),
+                    signalDbm = if (obj.has("dbm")) obj.optInt("dbm") else null,
+                    sourceIp = sourceIp
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        fun serializeLockCommand(
+            packetId: String,
+            senderCallerId: String,
+            targetCallerId: String,
+            action: PeerLockAction,
+            deviceSig: String,
+            ts: Long = System.currentTimeMillis()
+        ): String {
+            val cleanSender = senderCallerId.trim().uppercase()
+            val cleanTarget = targetCallerId.trim().uppercase()
+            val cleanSig = deviceSig.trim()
+            val fields = "LOCK|$cleanSig|$packetId|$cleanSender|$cleanTarget|${action.code}|$ts"
+            val authTag = ImeiSecurityVault.computeOfflinePacketTag(fields)
+            return JSONObject().apply {
+                put("protocol", "cellmesh-lock-v1")
+                put("packetId", packetId)
+                put("sender", cleanSender)
+                put("target", cleanTarget)
+                put("action", action.code)
+                put("devSig", cleanSig)
+                put("ts", ts)
+                put("authTag", authTag)
+            }.toString()
+        }
+
+        /**
+         * Verifies a signed cross-device change-lock packet addressed strictly to this device.
+         * Unsigned or tampered packets are always rejected.
+         */
+        fun parseLockCommand(
+            jsonText: String,
+            myCallerId: String,
+            sourceIp: String = "—"
+        ): PeerLockCommand? {
+            return try {
+                val obj = JSONObject(jsonText)
+                if (obj.optString("protocol") != "cellmesh-lock-v1") return null
+                val packetId = obj.optString("packetId").trim().takeIf { it.isNotBlank() } ?: return null
+                val sender = obj.optString("sender").trim().uppercase().takeIf { it.isNotBlank() } ?: return null
+                if (sender.equals(myCallerId.trim(), ignoreCase = true)) return null
+                val target = obj.optString("target").trim().uppercase().takeIf { it.isNotBlank() } ?: return null
+                if (!target.equals(myCallerId.trim(), ignoreCase = true)) return null
+                val action = PeerLockAction.fromCode(obj.optString("action")) ?: return null
+                val devSig = obj.optString("devSig").trim().takeIf { it.isNotBlank() } ?: return null
+                val ts = obj.optLong("ts", 0L)
+                val authTag = obj.optString("authTag").trim().takeIf { it.isNotBlank() } ?: return null
+                val fields = "LOCK|$devSig|$packetId|$sender|$target|${action.code}|$ts"
+                if (!ImeiSecurityVault.verifyOfflinePacketTag(fields, authTag)) return null
+                PeerLockCommand(
+                    packetId = packetId,
+                    senderCallerId = sender,
+                    targetCallerId = target,
+                    action = action,
+                    deviceSig = devSig,
+                    timestamp = ts,
+                    sourceIp = sourceIp
                 )
             } catch (_: Exception) {
                 null
@@ -352,25 +585,38 @@ class LocalLanSignalTransport(
             note: String,
             targetCallerId: String = "BROADCAST",
             senderSignalDbm: Int? = null,
-            hops: Int = 0
+            hops: Int = 0,
+            deviceSig: String = "",
+            nodeId: String = ""
         ): String {
+            val cleanTarget = targetCallerId.trim().uppercase().ifBlank { "BROADCAST" }
+            val cleanNote = note.take(120)
+            val ts = System.currentTimeMillis()
+            val cleanSig = deviceSig.trim()
+            val cleanNode = nodeId.trim()
             return JSONObject().apply {
                 put("protocol", "cellmesh-signal-v1")
                 put("packetId", packetId)
                 put("sender", senderCallerId)
-                put("target", targetCallerId.trim().uppercase().ifBlank { "BROADCAST" })
+                put("target", cleanTarget)
                 put("towerKey", towerKey)
                 put("signalType", signalType.code)
-                put("note", note.take(120))
+                put("note", cleanNote)
                 put("hops", hops)
                 if (senderSignalDbm != null) put("dbm", senderSignalDbm)
-                put("ts", System.currentTimeMillis())
+                put("ts", ts)
+                if (cleanSig.isNotBlank()) {
+                    put("devSig", cleanSig)
+                    put("nodeId", cleanNode)
+                    val fields = "SIG|$cleanSig|$cleanNode|$packetId|$senderCallerId|$cleanTarget|$towerKey|${signalType.code}|$cleanNote|$ts"
+                    put("authTag", ImeiSecurityVault.computeOfflinePacketTag(fields))
+                }
             }.toString()
         }
 
         /**
          * Routes an incoming JSON packet using the target Virtual Caller ID:
-         * - Self-echo -> Ignore
+         * - Self-echo or tampered authTag -> Ignore
          * - BROADCAST or matching myCallerId -> Deliver
          * - Different targetCallerId with hops < MAX_HOPS -> Forward (multi-hop relay)
          */
@@ -392,6 +638,16 @@ class LocalLanSignalTransport(
                 val note = obj.optString("note", "")
                 val hops = obj.optInt("hops", 0).coerceAtLeast(0)
                 val dbm = if (obj.has("dbm")) obj.optInt("dbm") else null
+                val authTag = obj.optString("authTag", "").trim()
+                if (authTag.isNotBlank()) {
+                    val devSig = obj.optString("devSig", "").trim()
+                    val nodeId = obj.optString("nodeId", "").trim()
+                    val ts = obj.optLong("ts", 0L)
+                    val fields = "SIG|$devSig|$nodeId|$packetId|$sender|$target|$peerTower|${signalType.code}|$note|$ts"
+                    if (!ImeiSecurityVault.verifyOfflinePacketTag(fields, authTag)) {
+                        return LanRouteResult.Ignore
+                    }
+                }
 
                 val isForMe = target == "BROADCAST" || target.equals(myCallerId.trim(), ignoreCase = true)
                 if (isForMe) {

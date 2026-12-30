@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.background
@@ -176,10 +178,19 @@ fun formatDateTime(timestamp: Long): String {
 }
 
 fun shareJsonPacket(context: Context, title: String, json: String) {
+    shareTextPacket(context, title, json, "text/plain")
+}
+
+fun shareTextPacket(context: Context, title: String, content: String, mimeType: String) {
     val sendIntent = Intent(Intent.ACTION_SEND).apply {
-        type = "text/plain"
+        type = mimeType
         putExtra(Intent.EXTRA_SUBJECT, title)
-        putExtra(Intent.EXTRA_TEXT, json)
+        putExtra(Intent.EXTRA_TEXT, content)
     }
     context.startActivity(Intent.createChooser(sendIntent, title))
+}
+
+fun copyTextToClipboard(context: Context, label: String, text: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    cm.setPrimaryClip(ClipData.newPlainText(label, text))
 }

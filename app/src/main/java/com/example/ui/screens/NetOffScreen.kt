@@ -68,12 +68,21 @@ import com.example.core.DeviceRadioStatus
 import com.example.core.EmergencyServiceState
 import com.example.core.LanNetworkInfo
 import com.example.core.LanPeerBeacon
+import com.example.core.PairLinkPayload
+import com.example.core.PeerLockAction
+import com.example.core.PingAckResult
+import com.example.core.PingAckStatus
+import com.example.core.SecurityShieldReport
 import com.example.core.SignalType
+import com.example.core.SimBridgeSnapshot
+import com.example.core.SimSnapshot
 import com.example.data.MeshMessageEntity
 import com.example.data.NearbyPeerEntity
 import com.example.data.RadarSettings
 import com.example.service.BleServiceStats
 import com.example.ui.UiStrings
+import com.example.ui.components.LinkAndPrivacyTestCard
+import com.example.ui.components.SimBridgeStatusCard
 import com.example.ui.components.StatusPill
 import com.example.ui.components.formatTimeShort
 import com.example.ui.theme.AlertCoral
@@ -98,12 +107,26 @@ fun NetOffScreen(
     lanPeers: List<LanPeerBeacon>,
     nearbyPeers: List<NearbyPeerEntity>,
     messages: List<MeshMessageEntity>,
+    pingAckHistory: List<PingAckResult>,
+    ackedPacketIds: Map<String, Long>,
     lastSignalStatus: String?,
     onToggleAlwaysActive: (Boolean) -> Unit,
     onRefreshStatus: () -> Unit,
     onScanDevices: () -> Unit,
     onBroadcastEmergencySos: () -> Unit,
     onSendNetOffSignal: (SignalType, String, String) -> Unit,
+    onToggleRadioTest: (Boolean) -> Unit = {},
+    onRotateVirtualTestId: () -> Unit = {},
+    securityShield: SecurityShieldReport = SecurityShieldReport(),
+    simSnapshot: SimSnapshot = SimSnapshot(),
+    simBridgeState: SimBridgeSnapshot = SimBridgeSnapshot(),
+    onToggleSimBridgeFailover: (Boolean) -> Unit = {},
+    onToggleEcoMode: (Boolean) -> Unit = {},
+    onPairPeer: (PairLinkPayload) -> Unit = {},
+    onUnlinkPeer: () -> Unit = {},
+    onToggleRemoteLockConsent: (Boolean) -> Unit = {},
+    onSendRemoteLock: (PeerLockAction) -> Unit = {},
+    onLocalOverrideUnlock: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -211,36 +234,118 @@ fun NetOffScreen(
                         )
                     }
 
-                    Row(
+                    val nodeMatches = com.example.core.SimLockManager.isNodeIdentityMatched(settings)
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
                             .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = settings.effectiveNodeId,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontFamily = JetBrainsMonoFont,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = if (settings.sandboxModeEnabled) QueueAmber else SignalEmerald,
+                            maxLines = 1,
+                            modifier = Modifier.testTag("virtual_node_id_text")
+                        )
+                        Text(
+                            text = "Caller ID: ${settings.virtualCallerId}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                            color = TelemetryCyan
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            StatusPill(
+                                text = if (settings.sandboxModeEnabled) strings.radioTestOnBadge else strings.radioTestOffBadge,
+                                accentColor = if (settings.sandboxModeEnabled) QueueAmber else TelemetryCyan,
+                                leadingDot = settings.sandboxModeEnabled,
+                                modifier = Modifier.testTag("virtual_node_mode_pill")
+                            )
+                            StatusPill(
+                                text = if (lanInfo.isHotspotInterface) "HOTSPOT" else if (lanInfo.isAvailable) "LAN" else "BT-ONLY",
+                                accentColor = if (lanInfo.isHotspotInterface) SignalEmerald else TelemetryCyan,
+                                leadingDot = false
+                            )
+                            if (settings.singleNodeLockEnabled) {
+                                StatusPill(
+                                    text = if (nodeMatches) strings.singleNodeMatchedPill else strings.singleNodeMismatchPill,
+                                    accentColor = if (nodeMatches) SignalEmerald else AlertCoral,
+                                    leadingDot = true,
+                                    modifier = Modifier.testTag("netoff_single_lock_status_pill")
+                                )
+                            }
+                            if (settings.imeiLockEnabled && settings.lockedImeiMask.isNotBlank()) {
+                                StatusPill(
+                                    text = "IMEI: ${settings.lockedImeiMask.takeLast(4)} ✓",
+                                    accentColor = SignalEmerald,
+                                    leadingDot = false,
+                                    modifier = Modifier.testTag("netoff_imei_lock_pill")
+                                )
+                            }
+                        }
+                    }
+
+                    // Radio Network Test (ON / OFF) switch for virtual IMEI-style Node ID testing
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (settings.sandboxModeEnabled) QueueAmber.copy(alpha = 0.12f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            )
+                            .border(
+                                1.dp,
+                                if (settings.sandboxModeEnabled) QueueAmber.copy(alpha = 0.45f)
+                                else MaterialTheme.colorScheme.outlineVariant,
+                                RoundedCornerShape(12.dp)
+                            )
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = settings.virtualNodeId,
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontFamily = JetBrainsMonoFont,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = SignalEmerald,
-                                modifier = Modifier.testTag("virtual_node_id_text")
+                                text = strings.radioTestToggleTitle,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Caller ID: ${settings.virtualCallerId}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
-                                color = TelemetryCyan
+                                text = strings.radioTestToggleDesc,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        StatusPill(
-                            text = if (lanInfo.isHotspotInterface) "HOTSPOT" else if (lanInfo.isAvailable) "LAN" else "BT-ONLY",
-                            accentColor = if (lanInfo.isHotspotInterface) SignalEmerald else TelemetryCyan,
-                            leadingDot = false
+                        Switch(
+                            checked = settings.sandboxModeEnabled,
+                            onCheckedChange = onToggleRadioTest,
+                            modifier = Modifier.testTag("radio_network_test_switch")
                         )
+                    }
+
+                    if (settings.sandboxModeEnabled) {
+                        OutlinedButton(
+                            onClick = onRotateVirtualTestId,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("rotate_virtual_test_id_button"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.radioTestRotateIdBtn, maxLines = 1)
+                        }
                     }
 
                     Text(
@@ -250,6 +355,36 @@ fun NetOffScreen(
                     )
                 }
             }
+        }
+
+        // SIM-Parallel Bridge Layer (separate app-level connection layer beside the SIM)
+        item {
+            SimBridgeStatusCard(
+                strings = strings,
+                snapshot = simBridgeState,
+                onToggleAutoFailover = onToggleSimBridgeFailover,
+                onToggleEcoMode = onToggleEcoMode
+            )
+        }
+
+        // Link & Carrier Privacy Test Lab (Zero-IMEI pairing link + live privacy self-audit)
+        item {
+            LinkAndPrivacyTestCard(
+                strings = strings,
+                language = settings.language,
+                settings = settings,
+                securityShield = securityShield,
+                simSnapshot = simSnapshot,
+                serviceState = emergencyServiceState,
+                onPingLinkedPeer = { peerCallerId ->
+                    onSendNetOffSignal(SignalType.PING, "Linked privacy test ping", peerCallerId)
+                },
+                onPairPeer = onPairPeer,
+                onUnlinkPeer = onUnlinkPeer,
+                onToggleRemoteLockConsent = onToggleRemoteLockConsent,
+                onSendRemoteLock = onSendRemoteLock,
+                onLocalOverrideUnlock = onLocalOverrideUnlock
+            )
         }
 
         // Emergency Service State & Multi-Device Net-Off Roster Card
@@ -383,7 +518,9 @@ fun NetOffScreen(
                                     subtitle = "${peer.virtualNodeId} • ${peer.serviceState} • ${peer.sourceIp}",
                                     transportTag = "Hotspot/LAN",
                                     accent = SignalEmerald,
-                                    rssiLabel = peer.signalDbm?.let { "$it dBm" } ?: "LAN"
+                                    rssiLabel = peer.signalDbm?.let { "$it dBm" } ?: "LAN",
+                                    pingLabel = strings.pingDeviceBtn,
+                                    onPing = { onSendNetOffSignal(SignalType.PING, "Live reachability ping", peer.callerId) }
                                 )
                             }
                             bleOnlyPeers.forEach { peer ->
@@ -700,6 +837,48 @@ fun NetOffScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
+                    if (pingAckHistory.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                                .padding(10.dp)
+                                .testTag("ping_ack_history_card"),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = strings.pingAckTitle,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            pingAckHistory.take(4).forEach { entry ->
+                                val (statusText, statusColor) = when (entry.status) {
+                                    PingAckStatus.WAITING -> strings.pingAckWaiting to QueueAmber
+                                    PingAckStatus.ACKED -> "${strings.pingAckConfirmed} • ${entry.rttMs ?: 1} ms" to SignalEmerald
+                                    PingAckStatus.TIMEOUT -> strings.pingAckTimeout to AlertCoral
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${entry.packetId} → ${entry.responderCallerId ?: entry.targetCallerId}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        modifier = Modifier.weight(1f).padding(end = 6.dp)
+                                    )
+                                    StatusPill(
+                                        text = statusText,
+                                        accentColor = statusColor,
+                                        leadingDot = entry.status == PingAckStatus.WAITING
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -768,16 +947,29 @@ fun NetOffScreen(
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        val ackRtt = ackedPacketIds[msg.packetId]
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            StatusPill(
-                                text = dirLabel,
-                                accentColor = accent,
-                                leadingDot = false
-                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                StatusPill(
+                                    text = dirLabel,
+                                    accentColor = accent,
+                                    leadingDot = false
+                                )
+                                if (ackRtt != null) {
+                                    StatusPill(
+                                        text = "ACK ✓ ${ackRtt}ms",
+                                        accentColor = SignalEmerald,
+                                        leadingDot = false
+                                    )
+                                }
+                            }
                             Text(
                                 text = "${msg.packetId} • ${formatTimeShort(msg.timestamp)}",
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
@@ -849,7 +1041,9 @@ private fun DetectedDeviceRow(
     subtitle: String,
     transportTag: String,
     accent: Color,
-    rssiLabel: String
+    rssiLabel: String,
+    pingLabel: String? = null,
+    onPing: (() -> Unit)? = null
 ) {
     Row(
         modifier = Modifier
@@ -861,7 +1055,7 @@ private fun DetectedDeviceRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(modifier = Modifier.weight(1f).padding(end = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -887,13 +1081,30 @@ private fun DetectedDeviceRow(
                 maxLines = 1
             )
         }
-        Text(
-            text = rssiLabel,
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontFamily = JetBrainsMonoFont,
-                fontWeight = FontWeight.Bold
-            ),
-            color = accent
-        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = rssiLabel,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontFamily = JetBrainsMonoFont,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = accent
+            )
+            if (onPing != null && pingLabel != null) {
+                OutlinedButton(
+                    onClick = onPing,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("ping_peer_$callerId"),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                ) {
+                    Text(pingLabel, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+            }
+        }
     }
 }
